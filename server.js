@@ -1,8 +1,9 @@
 import express from 'express'
 import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { resolve, basename, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { zipSync, strToU8 } from 'fflate'
+import { skillsFolder, discover, readInstalled, install } from './folders.js'
 import { z } from 'zod'
 
 const text = z.string().trim().min(1).max(4000)
@@ -20,7 +21,7 @@ function instructionFor(step) {
   ].join('\n\n')
 }
 
-export function exportSkill({ name, description, steps }) {
+export function buildSkill({ name, description, steps }) {
   const slug = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').slice(0, 64).replace(/^-|-$/g, '')
   if (!slug || /^(con|prn|aux|nul|com\d|lpt\d)$/.test(slug)) {
@@ -38,21 +39,21 @@ export function exportSkill({ name, description, steps }) {
     'Open only the current step. Wait for required answers and resolve failures before following the next link.',
     'Resolve each link relative to the file containing it.'
   ]
-  files[slug + '/SKILL.md'] = strToU8(entry.join('\n') + '\n')
+  files['SKILL.md'] = entry.join('\n') + '\n'
   steps.forEach((step, i) => {
     const next = i + 2
     const transition = next <= steps.length
       ? 'When complete, open [step ' + next + '](step-' + next + '.md).'
       : 'This is the final step.'
-    files[slug + '/references/step-' + (i + 1) + '.md'] =
-      strToU8(instructionFor(step) + '\n\n---\n\n' + transition + '\n')
+    files['references/step-' + (i + 1) + '.md'] =
+      instructionFor(step) + '\n\n---\n\n' + transition + '\n'
   })
-  return { filename: slug + '.zip', bytes: Buffer.from(zipSync(files)) }
+  return { slug, files }
 }
 
 const revision = z.string().uuid()
 
-export function createApp(file) {
+export function createApp(file, personal = "") {
   const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {
     revision: randomUUID(), index: null,
     steps: ['Ask me who the skill is for.', 'Suggest a name for the skill based on my answer.']
@@ -64,53 +65,83 @@ export function createApp(file) {
 
   const description = z.string().trim().max(1024).regex(/^[^<>]*$/).optional()
 
+  const project = z.string().trim().default('').transform(value => {
+    if (!value) return ''
+    let base = value
+    if (basename(value) === 'skills' && basename(dirname(value)) === '.claude') {
+      base = dirname(dirname(value))
+    }
+    const root = skillsFolder(base)
+    return root === skillsFolder(personal) ? '' : resolve(base)
+  })
+  const preview = z.boolean().default(false)
+  const rootFor = skill => skillsFolder(skill.project || personal)
+
   function find(id) {
     const skill = skills.find(item => item.id === id)
     if (!skill) throw Error('Skill not found.')
     return skill
   }
 
-  function view({ id, name, description, revision, steps, index }) {
+  function view({ id, name, description, revision, steps, index, project, installed }) {
     const header = { id, name, revision }
-    if (index === null) return { ...header, mode: 'edit', description, steps }
+    if (index === null) return { ...header, mode: 'edit', description, steps, project, installed: installed?.slug }
     if (index === steps.length) return { ...header, mode: 'done' }
     return { ...header, mode: 'run', step: index + 1, instruction: instructionFor(steps[index]) }
   }
 
-  function list() {
-    return skills.map(skill => ({
-      id: skill.id, name: skill.name, count: skill.steps.length,
-      mode: view(skill).mode, step: view(skill).step
-    }))
+  function list(project) {
+    const root = rootFor({project})
+    const folders = new Set(discover(root))
+    const items = skills.filter(skill => (skill.project || '') === project).map(skill => {
+      const installed = skill.installed && folders.delete(skill.installed.slug)
+      const pending = installed && (skill.description !== skill.installed.description ||
+        JSON.stringify(skill.steps) !== JSON.stringify(skill.installed.steps))
+      return {
+        id: skill.id, name: skill.name, count: skill.steps.length,
+        mode: view(skill).mode, step: view(skill).step, installed: Boolean(installed), pending
+      }
+    })
+    return { root, items, external: [...folders] }
   }
 
-  function persist(next, updated) {
-    if (next.some(s => s.id !== updated.id && s.name.toLowerCase() === updated.name.toLowerCase())) {
+  function persist(next, updated, publish = false) {
+    if (next.some(s => (s.project || '') === (updated.project || '') && s.id !== updated.id && s.name.toLowerCase() === updated.name.toLowerCase())) {
       throw Error('Choose a different skill name.')
     }
-    writeFileSync(file + '.tmp', JSON.stringify({ skills: next }, null, 2))
-    renameSync(file + '.tmp', file)
-    skills = next
-    return view(updated)
+    function commit() {
+      writeFileSync(file + '.tmp', JSON.stringify({ skills: next }, null, 2))
+      renameSync(file + '.tmp', file)
+      skills = next
+      return view(updated)
+    }
+    if (!publish) return commit()
+    const { name, description, steps } = updated
+    const output = buildSkill(updated)
+    const previous = updated.installed
+    if (previous && previous.slug !== output.slug) throw Error('Create a new skill to change its folder name.')
+    updated.installed = { name, description, steps, slug: output.slug }
+    return install(rootFor(updated), output, previous && buildSkill(previous), commit)
   }
 
-  function change(input, patch) {
+  function change(input, patch, publish = false) {
     const current = find(input.id)
     if (input.revision !== current.revision) throw Error('Skill changed. Read it again.')
     const updated = { ...current, ...patch, revision: randomUUID() }
-    return persist(skills.map(s => s === current ? updated : s), updated)
+    return persist(skills.map(s => s === current ? updated : s), updated, publish)
   }
 
   const actions = {
-    create: [{ name, description, steps }, input => {
+    create: [{ name, description, steps, project, preview }, ({preview, ...input}) => {
+      rootFor(input)
       const skill = { ...input, id: randomUUID(), revision: randomUUID(), index: null }
-      return persist([...skills, skill], skill)
+      return persist([...skills, skill], skill, !preview)
     }],
     inspect: [{ id }, input => view(find(input.id))],
-    save: [{ id, revision, name: name.optional(), description, steps }, input => {
+    save: [{ id, revision, name: name.optional(), description, steps, preview }, input => {
       const skill = find(input.id)
       if (skill.index !== null) throw Error('Return to edit mode first.')
-      return change(input, { steps: input.steps, description: input.description ?? skill.description, name: input.name ?? skill.name })
+      return change(input, { steps: input.steps, description: input.description ?? skill.description, name: input.name ?? skill.name }, !input.preview)
     }],
     start: [{ id, revision }, input => {
       if (find(input.id).index !== null) throw Error('Already started.')
@@ -134,16 +165,21 @@ export function createApp(file) {
   })
   app.use(express.json({ limit: '1mb' }))
   app.get('/', (_, res) => res.sendFile(fileURLToPath(new URL('index.html', import.meta.url))))
-  app.get('/skills', (_, res) => res.json(list()))
+  app.get('/skills', (req, res) => {
+    try {
+      const selected = project.parse(req.query.project)
+      if (req.query.folder) {
+        const root = rootFor({project: selected})
+        return res.json({ text: readInstalled(root, req.query.folder) })
+      }
+      res.json(list(selected))
+    } catch (error) {
+      res.status(400).json({error: error.message})
+    }
+  })
   app.post('/skill/:action', (req, res) => {
     try {
       if (!req.is('application/json')) return res.sendStatus(415)
-      if (req.params.action === 'export') {
-        const skill = find(req.body.id)
-        if (skill.revision !== req.body.revision) throw Error('Skill changed. Reload before exporting.')
-        const archive = exportSkill(skill)
-        return res.attachment(archive.filename).send(archive.bytes)
-      }
       if (req.params.action === 'edit') return res.json(change(req.body, { index: null }))
       if (!Object.hasOwn(actions, req.params.action)) return res.sendStatus(404)
       const [schema, run] = actions[req.params.action]

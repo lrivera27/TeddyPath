@@ -23,14 +23,21 @@ h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
 #nav button:not(.primary){border:none;background:none;color:#22644f;padding-left:0}
 </style>
 <header><h1>TeddyPath</h1><small id="mode"></small></header>
+<div id="location">
+  <small id="path" style="overflow-wrap:anywhere"></small>
+  <details><summary>Change location</summary>
+    <form id="choose">
+      <input aria-label="Project folder" placeholder="Project folder or .claude/skills path" id="project" required>
+      <button>Open project skills</button>
+      <button type="button" id="home">Personal skills</button>
+    </form>
+  </details>
+</div>
 <nav id="nav"></nav>
 <main></main>
 <footer></footer>
 <p id="message" role="status"></p>
-<details><summary>Use an exported skill</summary>
-<p>Extract the ZIP and place its folder in your agent’s skills directory. For a project, use <code>.agents/skills/</code> for Codex or <code>.claude/skills/</code> for Claude Code.</p>
-<p>Open a new session and ask for the skill by name. You can close TeddyPath.</p>
-</details>
+
 <script>
 const main = document.querySelector('main')
 const footer = document.querySelector('footer')
@@ -45,19 +52,68 @@ function button(parent, label, action, primary = false) {
   parent.append(b)
   return b
 }
-function showLibrary(items) {
+const locationPanel = document.querySelector('#location')
+let project = localStorage.getItem('project') || ''
+document.querySelector('#project').value = project
+async function browse(selected, folder) {
+  const params = new URLSearchParams({project: selected})
+  if (folder) params.set('folder', folder)
+  const response = await fetch('/skills?' + params)
+  const result = await response.json()
+  if (!response.ok) throw Error(result.error)
+  return result
+}
+async function switchLocation(selected) {
+  busy = true
+  try {
+    const result = await browse(selected)
+    project = selected
+    localStorage.setItem('project', project)
+    locationPanel.querySelector('details').open = false
+    showLibrary(result)
+  } catch (error) {
+    message.textContent = error.message
+  } finally {
+    busy = false
+  }
+}
+document.querySelector('#choose').onsubmit = event => {
+  event.preventDefault()
+  switchLocation(document.querySelector('#project').value.trim())
+}
+document.querySelector('#home').onclick = () => switchLocation('')
+async function openExternal(folder) {
+  try {
+    const {text} = await browse(project, folder)
+    state = {mode:'external'}
+    locationPanel.hidden = true
+    nav.replaceChildren()
+    button(nav, '← My skills', () => showLibrary(library))
+    const title = document.createElement('h2')
+    title.textContent = folder + ' · Read only'
+    const content = document.createElement('article')
+    content.textContent = text
+    main.replaceChildren(title, content)
+  } catch (error) {
+    message.textContent = error.message
+  }
+}
+function showLibrary(data) {
+  const {items, root, external} = data
+  locationPanel.hidden = false
+  document.querySelector('#path').textContent = root
   state = null
   dirty = false
-  library = items
+  library = data
   message.textContent = ''
-  document.querySelector('#mode').textContent = 'Local library'
+  document.querySelector('#mode').textContent = project ? 'Project skills' : 'Personal skills'
   main.replaceChildren()
   footer.replaceChildren()
   const heading = document.createElement('h2')
   heading.textContent = 'My skills'
   nav.replaceChildren(heading)
   button(nav, '+ New skill', () => {
-    state = { name: '', steps: [''], mode: 'edit' }
+    state = { project, name: '', steps: [''], mode: 'edit' }
     render()
     main.querySelector('input').focus()
   }, true)
@@ -67,13 +123,22 @@ function showLibrary(items) {
     const name = document.createElement('b')
     name.textContent = item.name
     const progress = document.createElement('small')
-    const status = { edit: 'Ready', run: 'Step ' + item.step, done: 'Complete' }
+    const status = { edit: item.pending ? 'Unsaved preview' : item.installed ? 'Installed' : 'Draft', run: 'Step ' + item.step, done: 'Complete' }
     progress.textContent = item.count + (item.count === 1 ? ' step' : ' steps') + ' · ' + status[item.mode]
     row.append(name, progress, '›')
   }
+  for (const folder of external) {
+    const row = button(main, '', () => openExternal(folder))
+    row.className = 'skill'
+    const title = document.createElement('b')
+    title.textContent = folder
+    row.append(title, 'Installed · Read only ›')
+  }
+  if (!items.length && !external.length) main.textContent = 'No skills here yet. Create your first skill above.'
 }
 
 function render() {
+  locationPanel.hidden = true
   nav.replaceChildren()
   button(nav, '← My skills', () => {
     if (dirty && !confirm('Discard unsaved changes?')) return
@@ -96,6 +161,7 @@ function render() {
     return
   }
   const name = document.createElement('input')
+  name.readOnly = Boolean(state.installed)
   name.value = state.name
   name.maxLength = 80
   name.placeholder = 'Skill name'
@@ -158,22 +224,18 @@ function render() {
     render()
     main.lastChild.lastChild.focus()
   }).disabled = steps.length >= 50
-  button(footer, 'Save', () => sync('save'))
+
   button(footer, 'Preview', () => sync('start'))
-  button(footer, 'Save & export ZIP', () => sync('export'), true)
+  button(footer, 'Save', () => sync('save'), true)
+  const target = document.createElement('small')
+  target.style.overflowWrap = 'anywhere'
+  target.textContent = 'Save to ' + library.root + (state.installed ? '/' + state.installed : '')
+  footer.append(target)
 }
 async function send(action, data) {
   const response = await fetch('/skill/' + action, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   })
-  if (action === 'export' && response.ok) {
-    const link = document.createElement('a')
-    link.download = response.headers.get('Content-Disposition').split('filename=')[1].replaceAll('"', '')
-    link.href = URL.createObjectURL(await response.blob())
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-    return
-  }
   const result = await response.json()
   if (!response.ok) throw Error(result.error)
   return result
@@ -184,7 +246,9 @@ async function refresh() {
   const previous = state
   try {
     if (!previous) {
-      const items = await (await fetch('/skills')).json()
+      const selected = project
+      const items = await browse(selected)
+      if (selected !== project) return
       if (!state && !busy && JSON.stringify(items) !== JSON.stringify(library)) showLibrary(items)
       return
     }
@@ -213,13 +277,12 @@ async function sync(action, id) {
           const text = (typeof step === "string" ? step : step.python).trim()
           return !text || text.length > 4000
         })) throw Error('Each step needs 1–4000 characters.')
-        state = await send(state.id ? 'save' : 'create', state)
+        state = await send(state.id ? 'save' : 'create', {...state, preview: action === 'start'})
       }
-      if (action === 'export') await send('export', {id: state.id, revision: state.revision})
-      else if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
+      if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
     }
     dirty = false
-    message.textContent = action === 'export' ? 'Saved. Extract the ZIP into your skills folder.' : action === 'save' ? 'Saved locally.' : ''
+    message.textContent = action === 'save' ? 'Saved to Claude skills.' : ''
     render()
   } catch (error) {
     message.textContent = error.message
