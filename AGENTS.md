@@ -5,8 +5,10 @@
 - [PY-01] Use Python 3.11+ for new application logic, runners, execution scripts and verifiers - Keep one implementation language and use the standard library's TOML reader.
 - [PY-02] Keep browser code focused on presentation and interaction. The existing Node.js prototype is transitional - Keep workflow decisions in Python so the editor and standalone skills can share behavior.
 - [PY-03] Never evaluate code supplied as text. Do not use `eval()`, `exec()`, dynamic expression engines or shell interpolation. Parse TOML as data and launch trusted Python files with an argument list - Keep instructions and executable code separate.
-- [PY-04] Use type hints on public contracts and named dataclasses for structured requests and results. Give mutable fields a `default_factory` - Make inputs and ownership clear across runs.
+- [PY-04] All Python must be statically typed, including private helpers, scripts, generated code, examples and tests. Annotate parameters and return types, including `-> None`. Annotate fields, module data and values from untyped boundaries. Allow precise local inference - Keep every operation type-checkable.
 - [PY-05] Use `pathlib.Path`, explicit UTF-8 text I/O and `sys.executable` for Python subprocesses - Support different machines, paths and Python installations.
+- [PY-06] Use named dataclasses for structured requests and results and `TypedDict` for serialized mappings. Give mutable dataclass fields a `default_factory` - Keep data shapes and ownership explicit.
+- [PY-07] Run `python -m mypy` from the repository root after Python changes. Fix type errors without bypassing checks with `Any` or blanket ignores - Keep strict typing consistent across contributors.
 
 ## Vertical slices
 

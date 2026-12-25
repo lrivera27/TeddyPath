@@ -67,3 +67,9 @@ python examples/duplicate-check/runner.py next "RUN_DIR"
 
 Only run scripts from trusted skills. This example explores a TOML format.
 The editor still saves the existing Markdown format.
+
+## Python development
+
+Install mypy in a development environment with `python -m pip install mypy==2.5.0`.
+Run `python -m mypy` at the repository root after Python changes.
+The standalone skill needs only Python 3.11+ and the standard library.

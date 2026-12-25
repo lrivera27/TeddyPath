@@ -6,12 +6,40 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-
-ROOT = Path(__file__).resolve().parent
-STEPS = tomllib.loads((ROOT / "skill.toml").read_text(encoding="utf-8"))["steps"]
+from typing import Final, Literal, NotRequired, TypedDict
 
 
-def script(path, state):
+class ModelStep(TypedDict):
+    mode: Literal["model"]
+    name: str
+    instruction: str
+    verify: NotRequired[str]
+
+
+class PythonStep(TypedDict):
+    mode: Literal["python"]
+    name: str
+    execute: str
+    verify: NotRequired[str]
+
+
+class Report(TypedDict):
+    rows: int
+    extra_rows: int
+    repeated_ids: list[str]
+
+
+class RunState(TypedDict):
+    index: int
+    csv: NotRequired[str]
+    result: NotRequired[Report]
+
+
+ROOT: Final[Path] = Path(__file__).resolve().parent
+STEPS: Final[list[ModelStep | PythonStep]] = tomllib.loads((ROOT / "skill.toml").read_text(encoding="utf-8"))["steps"]
+
+
+def script(path: str, state: RunState) -> str:
     process = subprocess.run(
         [sys.executable, "-I", str(ROOT / path)],
         input=json.dumps(state), capture_output=True, text=True, encoding="utf-8",
@@ -22,7 +50,7 @@ def script(path, state):
     return process.stdout.strip()
 
 
-def show(state):
+def show(state: RunState) -> None:
     index = state["index"]
     if index == len(STEPS):
         print("DONE")
@@ -35,9 +63,9 @@ def show(state):
             print(json.dumps(state["result"]))
 
 
-def advance(directory, csv):
+def advance(directory: Path, csv: str | None) -> None:
     file = directory / "state.json"
-    state = json.loads(file.read_text(encoding="utf-8"))
+    state: RunState = json.loads(file.read_text(encoding="utf-8"))
     if csv and state["index"] != 0:
         raise ValueError("Only the input step accepts a CSV path.")
     if csv:
@@ -58,7 +86,7 @@ def advance(directory, csv):
     show(state)
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("start")
@@ -76,3 +104,7 @@ if __name__ == "__main__":
             advance(args.directory, args.csv)
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             sys.exit(f"BLOCKED: {error}")
+
+
+if __name__ == "__main__":
+    main()
