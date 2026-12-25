@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -11,6 +11,8 @@ import { createApp } from './server.js'
 test('the browser and MCP share a draft and advance one step at a time', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'teddypath-'))
   const file = join(dir, 'skill.json')
+  const original = {revision: 'b2898b6e-a245-4cb2-b735-73932363bde7', index: 0, steps: ['Keep me']}
+  writeFileSync(file, JSON.stringify(original))
   const server = createApp(file).listen(0, '127.0.0.1')
   const client = new Client({ name: 'test', version: '1' })
   t.after(async () => {
@@ -20,9 +22,9 @@ test('the browser and MCP share a draft and advance one step at a time', async t
   })
   await once(server, 'listening')
   const url = 'http://127.0.0.1:' + server.address().port
-  const read = async () => (await fetch(url + '/skill')).json()
+  const read = async () => (await post('inspect')).json()
   const post = (action, revision) => fetch(url + '/skill/' + action, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({revision})
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({id, revision})
   })
   await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp')))
   const call = async (name, args = {}) => {
@@ -30,17 +32,30 @@ test('the browser and MCP share a draft and advance one step at a time', async t
     assert.ok(!result.isError, result.content[0].text)
     return JSON.parse(result.content[0].text)
   }
-  const draft = await call('inspect')
+  const [legacy] = await call('list')
+  assert.equal(legacy.step, 1)
+  assert.equal(legacy.steps, undefined)
+  const draft = await call('create', { name: 'Review', steps: ['Review this'] })
+  const { id, name } = draft
+  const duplicate = await client.callTool({name: 'create', arguments: {name: 'review', steps: ['different']}})
+  assert.equal(duplicate.isError, true)
+  assert.equal((await call('list')).length, 2)
   const steps = ['First', 'Hidden until complete']
-  const saved = await call('save', { revision: draft.revision, steps })
+  const saved = await call('save', { id, revision: draft.revision, steps })
   assert.deepEqual((await read()).steps, steps)
   const first = await (await post('start', saved.revision)).json()
-  assert.deepEqual(await call('inspect'), { revision: first.revision, step: 1, mode: 'run', instruction: 'First' })
-  const second = await call('complete', { revision: first.revision })
+  assert.deepEqual(await call('inspect', {id}), { id, name, revision: first.revision, step: 1, mode: 'run', instruction: 'First' })
+  const second = await call('complete', { id, revision: first.revision })
   assert.equal(second.instruction, steps[1])
   assert.equal((await post('complete', first.revision)).status, 400)
   assert.deepEqual(await read(), second)
   await post('complete', second.revision)
-  assert.equal((await call('inspect')).mode, 'done')
-  assert.equal((await fetch(url + '/skill', {headers: {origin: 'https://example.org'}})).status, 403)
+  assert.equal((await call('inspect', {id})).mode, 'done')
+  assert.equal((await call('inspect', { id: legacy.id })).instruction, 'Keep me')
+  const reopened = createApp(file).listen(0, '127.0.0.1')
+  t.after(() => reopened.close())
+  await once(reopened, 'listening')
+  const items = await (await fetch('http://127.0.0.1:' + reopened.address().port + '/skills')).json()
+  assert.deepEqual(items.map(item => item.mode), ['run', 'done'])
+  assert.equal((await fetch(url + '/skills', {headers: {origin: 'https://example.org'}})).status, 403)
 })

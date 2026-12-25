@@ -10,40 +10,72 @@ const steps = z.array(z.string().trim().min(1).max(4000)).min(1).max(50)
 const revision = z.string().uuid()
 
 export function createApp(file) {
-  let state = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {
+  const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {
     revision: randomUUID(), index: null,
     steps: ['Ask me who the skill is for.', 'Suggest a name for the skill based on my answer.']
   }
+  // The first prototype stored a single unnamed skill.
+  let skills = saved.skills ?? [{ ...saved, id: saved.revision, name: 'Name a skill' }]
+  const id = z.string().uuid()
+  const name = z.string().trim().min(1).max(80)
 
-  function view() {
-    const { revision, steps, index } = state
-    if (index === null) return { revision, mode: 'edit', steps }
-    if (index === steps.length) return { revision, mode: 'done' }
-    return { revision, mode: 'run', step: index + 1, instruction: steps[index] }
+  function find(id) {
+    const skill = skills.find(item => item.id === id)
+    if (!skill) throw Error('Skill not found.')
+    return skill
   }
 
-  function change(expected, patch) {
-    if (expected !== state.revision) throw Error('Skill changed. Read it again.')
-    const next = { ...state, ...patch, revision: randomUUID() }
-    writeFileSync(file + '.tmp', JSON.stringify(next, null, 2))
+  function view({ id, name, revision, steps, index }) {
+    const header = { id, name, revision }
+    if (index === null) return { ...header, mode: 'edit', steps }
+    if (index === steps.length) return { ...header, mode: 'done' }
+    return { ...header, mode: 'run', step: index + 1, instruction: steps[index] }
+  }
+
+  function list() {
+    return skills.map(skill => ({
+      id: skill.id, name: skill.name, count: skill.steps.length,
+      mode: view(skill).mode, step: view(skill).step
+    }))
+  }
+
+  function persist(next, updated) {
+    if (next.some(s => s.id !== updated.id && s.name.toLowerCase() === updated.name.toLowerCase())) {
+      throw Error('Choose a different skill name.')
+    }
+    writeFileSync(file + '.tmp', JSON.stringify({ skills: next }, null, 2))
     renameSync(file + '.tmp', file)
-    state = next
-    return view()
+    skills = next
+    return view(updated)
+  }
+
+  function change(input, patch) {
+    const current = find(input.id)
+    if (input.revision !== current.revision) throw Error('Skill changed. Read it again.')
+    const updated = { ...current, ...patch, revision: randomUUID() }
+    return persist(skills.map(s => s === current ? updated : s), updated)
   }
 
   const actions = {
-    inspect: ['Read the draft or the current instruction.', {}, view],
-    save: ['Replace the draft with ordered instructions.', { revision, steps }, input => {
-      if (state.index !== null) throw Error('Return to edit mode first.')
-      return change(input.revision, { steps: input.steps })
+    list: ['List saved skills and progress without instructions.', {}, list],
+    create: ['Create a named skill.', { name, steps }, input => {
+      const skill = { ...input, id: randomUUID(), revision: randomUUID(), index: null }
+      return persist([...skills, skill], skill)
     }],
-    start: ['Begin the saved skill.', { revision }, input => {
-      if (state.index !== null) throw Error('Already started.')
-      return change(input.revision, { index: 0 })
+    inspect: ['Read a draft or current instruction by skill ID.', { id }, input => view(find(input.id))],
+    save: ['Update a draft.', { id, revision, name: name.optional(), steps }, input => {
+      const skill = find(input.id)
+      if (skill.index !== null) throw Error('Return to edit mode first.')
+      return change(input, { steps: input.steps, name: input.name ?? skill.name })
     }],
-    complete: ['After doing the current step, return the next instruction or done.', { revision }, input => {
-      if (view().mode !== 'run') throw Error('No active step.')
-      return change(input.revision, { index: state.index + 1 })
+    start: ['Begin the saved skill.', { id, revision }, input => {
+      if (find(input.id).index !== null) throw Error('Already started.')
+      return change(input, { index: 0 })
+    }],
+    complete: ['After doing the current step, return the next instruction or done.', { id, revision }, input => {
+      const skill = find(input.id)
+      if (view(skill).mode !== 'run') throw Error('No active step.')
+      return change(input, { index: skill.index + 1 })
     }]
   }
 
@@ -58,11 +90,11 @@ export function createApp(file) {
   })
   app.use(express.json({ limit: '1mb' }))
   app.get('/', (_, res) => res.sendFile(fileURLToPath(new URL('index.html', import.meta.url))))
-  app.get('/skill', (_, res) => res.json(view()))
+  app.get('/skills', (_, res) => res.json(list()))
   app.post('/skill/:action', (req, res) => {
     try {
       if (!req.is('application/json')) return res.sendStatus(415)
-      if (req.params.action === 'edit') return res.json(change(req.body.revision, { index: null }))
+      if (req.params.action === 'edit') return res.json(change(req.body, { index: null }))
       if (!Object.hasOwn(actions, req.params.action)) return res.sendStatus(404)
       const [, schema, run] = actions[req.params.action]
       res.json(run(z.object(schema).parse(req.body)))
@@ -72,7 +104,7 @@ export function createApp(file) {
   })
 
   app.post('/mcp', async (req, res) => {
-    const server = new McpServer({ name: 'teddypath', version: '0.1.0' })
+    const server = new McpServer({ name: 'teddypath', version: '0.2.0' })
     for (const [name, [description, inputSchema, run]] of Object.entries(actions)) {
       server.registerTool(name, { description, inputSchema }, input => ({
         content: [{ type: 'text', text: JSON.stringify(run(input)) }]

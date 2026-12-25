@@ -7,28 +7,37 @@
 body{font:16px/1.5 system-ui;background:#faf8f4;color:#302d29;max-width:640px;margin:6vh auto;padding:0 20px}
 header,footer,section{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,footer{justify-content:space-between}
-button,textarea{font:inherit;border:1px solid #d6d1c9;border-radius:8px;background:white;padding:8px 14px;color:inherit}
+button,textarea,input{font:inherit;border:1px solid #d6d1c9;border-radius:8px;background:white;padding:8px 14px;color:inherit}
 button{cursor:pointer}button:hover{border-color:#267058}button:disabled{opacity:.45;cursor:default}
 .primary{background:#22644f;color:white}
 section,article{padding:16px;background:white;border:1px solid #dedbd3;border-radius:12px}
 section+section,footer{margin-top:16px}
 section b{margin-right:auto}textarea{width:100%;resize:vertical}article{white-space:pre-wrap;overflow-wrap:anywhere}
 small{color:#53635d}#message{color:#973f21}code{overflow-wrap:anywhere}
+input{box-sizing:border-box;width:100%;margin:6px 0 16px;font-weight:600}
+.skill{display:flex;align-items:center;text-align:left;width:100%;padding:18px;gap:14px;margin-bottom:10px}
+.skill b{flex:1;overflow-wrap:anywhere}
+.skill small{font-size:14px}
+h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
+#nav{display:flex;justify-content:space-between;align-items:center;gap:10px}
+#nav button:not(.primary){border:none;background:none;color:#22644f;padding-left:0}
 </style>
 <header><h1>TeddyPath</h1><small id="mode"></small></header>
+<nav id="nav"></nav>
 <main></main>
 <footer></footer>
 <p id="message" role="status"></p>
 <details><summary>Connect an agent</summary>
 <p>Keep the server running. Open the TeddyPath folder as a trusted Codex project in a new session. Its project configuration connects to</p>
 <code>http://127.0.0.1:47831/mcp</code>
-<p>In a new Codex session, try “Use TeddyPath to inspect my draft and add a final review step.” Save your edits first.</p>
+<p>In a new Codex session, try “Use TeddyPath to list my skills, open “Name a skill” and add a final review step.” Save your edits first.</p>
 </details>
 <script>
 const main = document.querySelector('main')
 const footer = document.querySelector('footer')
 const message = document.querySelector('#message')
-let state, dirty = false, busy = false
+const nav = document.querySelector("#nav")
+let library, state, dirty = false, busy = false
 function button(parent, label, action, primary = false) {
   const b = document.createElement('button')
   b.textContent = label
@@ -37,12 +46,49 @@ function button(parent, label, action, primary = false) {
   parent.append(b)
   return b
 }
+function showLibrary(items) {
+  state = null
+  dirty = false
+  library = items
+  message.textContent = ''
+  document.querySelector('#mode').textContent = 'Local library'
+  main.replaceChildren()
+  footer.replaceChildren()
+  const heading = document.createElement('h2')
+  heading.textContent = 'My skills'
+  nav.replaceChildren(heading)
+  button(nav, '+ New skill', () => {
+    state = { name: '', steps: [''], mode: 'edit' }
+    render()
+    main.querySelector('input').focus()
+  }, true)
+  for (const item of items) {
+    const row = button(main, '', () => sync('inspect', item.id))
+    row.className = 'skill'
+    const name = document.createElement('b')
+    name.textContent = item.name
+    const progress = document.createElement('small')
+    const status = { edit: 'Ready', run: 'Step ' + item.step, done: 'Complete' }
+    progress.textContent = item.count + (item.count === 1 ? ' step' : ' steps') + ' · ' + status[item.mode]
+    row.append(name, progress, '›')
+  }
+}
+
 function render() {
+  nav.replaceChildren()
+  button(nav, '← My skills', () => {
+    if (dirty && !confirm('Discard unsaved changes?')) return
+    showLibrary(library)
+    refresh()
+  })
   main.replaceChildren()
   footer.replaceChildren()
   const {steps, mode} = state
   document.querySelector('#mode').textContent = mode === 'edit' ? 'Skill designer' : 'Model view'
   if (mode !== 'edit') {
+    const title = document.createElement("h2")
+    title.textContent = state.name
+    main.append(title)
     const card = document.createElement('article')
     card.textContent = mode === 'done' ? 'Skill complete' : 'Step ' + state.step + '\n\n' + state.instruction
     main.append(card)
@@ -50,6 +96,13 @@ function render() {
     if (mode === 'run') button(footer, 'Complete step', () => sync('complete'), true)
     return
   }
+  const name = document.createElement('input')
+  name.value = state.name
+  name.maxLength = 80
+  name.placeholder = 'Skill name'
+  name.setAttribute('aria-label', 'Skill name')
+  name.oninput = () => { state.name = name.value; dirty = true }
+  main.append(name)
   steps.forEach((text, i) => {
     const row = document.createElement('section')
     const label = document.createElement('b')
@@ -82,46 +135,60 @@ function render() {
   button(footer, 'Save', () => sync('save'))
   button(footer, 'Save & run', () => sync('start'), true)
 }
-async function sync(action) {
-  if (busy && !action) return
-  if (action) busy = true
-  async function send(name, data) {
-    const response = await fetch('/skill/' + name, {
-      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-    })
-    const result = await response.json()
-    if (!response.ok) throw Error(result.error)
-    return result
-  }
+async function send(action, data) {
+  const response = await fetch('/skill/' + action, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  })
+  const result = await response.json()
+  if (!response.ok) throw Error(result.error)
+  return result
+}
+
+async function refresh() {
+  if (busy || (state && !state.id)) return
+  const previous = state
   try {
-    let next
-    if (!action) {
-      next = await (await fetch('/skill')).json()
-      if (busy || next.revision === state?.revision) return
-      if (dirty) throw Error('Another editor changed the skill. Copy your edits before reloading.')
-    } else {
-      document.body.inert = true
-      next = state
-      if (state.mode === 'edit') {
-        if (state.steps.some(s => !s.trim() || s.trim().length > 4000)) throw Error('Each step needs 1–4000 characters.')
-        next = await send('save', state)
-      }
-      if (action !== 'save') next = await send(action, {revision: next.revision})
+    if (!previous) {
+      const items = await (await fetch('/skills')).json()
+      if (!state && !busy && JSON.stringify(items) !== JSON.stringify(library)) showLibrary(items)
+      return
     }
+    const next = await send('inspect', {id: previous.id})
+    if (busy || previous !== state || next.revision === state.revision) return
+    if (dirty) throw Error('Another editor changed the skill. Copy your edits before reloading.')
     state = next
+    render()
+  } catch (error) {
+    message.textContent = error.message
+  }
+}
+
+async function sync(action, id) {
+  if (busy) return
+  busy = true
+  document.body.inert = true
+  try {
+    if (action === 'inspect') {
+      state = await send('inspect', {id})
+    } else {
+      if (state.mode === 'edit') {
+        if (!state.name.trim()) throw Error('Enter a skill name.')
+        if (state.steps.some(s => !s.trim() || s.trim().length > 4000)) throw Error('Each step needs 1–4000 characters.')
+        state = await send(state.id ? 'save' : 'create', state)
+      }
+      if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
+    }
     dirty = false
     message.textContent = action === 'save' ? 'Saved locally.' : ''
     render()
   } catch (error) {
     message.textContent = error.message
   } finally {
-    if (action) {
-      document.body.inert = false
-      busy = false
-    }
+    document.body.inert = false
+    busy = false
   }
 }
-sync()
-setInterval(() => sync(), 1000)
+refresh()
+setInterval(refresh, 1000)
 </script>
 </html>
