@@ -108,7 +108,8 @@ test('first launch stays unconfigured until a valid location is saved', async t 
   const dir = mkdtempSync(join(tmpdir(), 'work profile '))
   const custom = join(dir, 'Team tools')
   mkdirSync(custom)
-  const server = createApp(join(dir, 'skill.json'), dir).listen(0, '127.0.0.1')
+  const choices = [null, custom]
+  const server = createApp(join(dir, 'skill.json'), dir, undefined, () => choices.shift()).listen(0, '127.0.0.1')
   t.after(() => {
     server.close()
     rmSync(dir, {recursive: true, force: true})
@@ -124,7 +125,11 @@ test('first launch stays unconfigured until a valid location is saved', async t 
   assert.equal((await fetch(url + '/skills')).status, 400)
   assert.equal((await choose(join(dir, 'missing'))).status, 400)
   assert.equal(existsSync(file), false)
-  const project = 'folder:' + custom
+  const pick = async () => (await (await fetch(url + '/choose-folder', {method:'POST'})).json()).path
+  assert.equal(await pick(), null)
+  assert.equal(existsSync(file), false)
+  const project = 'folder:' + await pick()
+  assert.equal(project, 'folder:' + custom)
   assert.equal((await choose(project)).status, 204)
   assert.deepEqual(JSON.parse(readFileSync(file)), {type:'folder',path:custom})
   assert.equal((await choose(join(dir, 'missing'))).status, 400)

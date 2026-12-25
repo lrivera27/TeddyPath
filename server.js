@@ -1,3 +1,4 @@
+import { chooseFolder } from './picker.js'
 import express from 'express'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -61,7 +62,7 @@ export function libraryFile(profile = process.env.LOCALAPPDATA || resolve(homedi
   return resolve(directory, 'skill.json')
 }
 
-export function createApp(file, personal = '', session) {
+export function createApp(file, personal = '', session, pick = chooseFolder) {
   let snapshot = existsSync(file) ? readFileSync(file, 'utf8') : null
   const saved = snapshot !== null ? JSON.parse(snapshot) : {skills: []}
   // The first prototype stored a single unnamed skill.
@@ -195,6 +196,18 @@ export function createApp(file, personal = '', session) {
       res.json({saved: savedLocation()})
     } catch {
       res.json({saved: null, error: 'Cannot read config.json. Choose a location to replace it.'})
+    }
+  })
+  let choosing = false
+  app.post('/choose-folder', async (_, res) => {
+    if (choosing) return res.status(409).json({error: 'The folder dialog is already open.'})
+    choosing = true
+    try {
+      res.json({path: await pick()})
+    } catch {
+      res.status(500).json({error: 'Could not open the system folder dialog.'})
+    } finally {
+      choosing = false
     }
   })
   app.post('/location', (req, res) => {

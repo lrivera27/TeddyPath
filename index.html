@@ -25,18 +25,7 @@ h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
 <header><h1>TeddyPath</h1><small id="mode"></small></header>
 <div id="location">
   <small id="path" style="overflow-wrap:anywhere"></small>
-  <details><summary>Change location</summary>
-    <form id="choose">
-      <p><button type="button" id="home">Use personal skills</button></p>
-      <select aria-label="Folder type" id="kind" required>
-        <option value="" disabled selected>Choose a folder type</option>
-        <option value="folder">Use this skills folder directly</option>
-        <option value="project">Use .claude/skills inside this project</option>
-      </select>
-      <input aria-label="Folder path" placeholder="Paste the full path of an existing folder" id="project" required>
-      <button>Save location</button>
-    </form>
-  </details>
+  <button id="choose" class="primary">Choose folder</button>
 </div>
 <nav id="nav"></nav>
 <main></main>
@@ -73,16 +62,8 @@ let project
 async function initialize() {
   const {saved, error} = await (await api('/location')).json()
   if (error) message.textContent = error
-  if (saved !== null) {
-    document.querySelector('#kind').value = saved === '' ? '' : saved.startsWith('folder:') ? 'folder' : 'project'
-    document.querySelector('#project').value = saved.replace(/^folder:/, '')
-    await switchLocation(saved, false)
-  }
-  if (!library) {
-    document.querySelector('#path').textContent = 'No skills folder selected.'
-    locationPanel.querySelector('summary').textContent = 'Choose a location'
-    locationPanel.querySelector('details').open = true
-  }
+  if (saved !== null) await switchLocation(saved, false)
+  if (!library) await chooseFolder()
 }
 async function browse(selected, folder) {
   const params = new URLSearchParams({project: selected})
@@ -103,7 +84,6 @@ async function switchLocation(selected, remember = true) {
       if (!response.ok) throw Error((await response.json()).error)
     }
     project = selected
-    locationPanel.querySelector('details').open = false
     showLibrary(result)
   } catch (error) {
     message.textContent = error.message
@@ -111,14 +91,22 @@ async function switchLocation(selected, remember = true) {
     busy = false
   }
 }
-document.querySelector('#choose').onsubmit = event => {
-  event.preventDefault()
-  const path = document.querySelector('#project').value.trim().replace(/^"(.+)"$/, '$1')
-  if (!path) return
-  const exact = document.querySelector('#kind').value === 'folder'
-  switchLocation(exact ? 'folder:' + path : path)
+const choose = document.querySelector('#choose')
+choose.onclick = chooseFolder
+async function chooseFolder() {
+  if (choose.disabled) return
+  choose.disabled = true
+  try {
+    const response = await api('/choose-folder', {method:'POST'})
+    const {path, error} = await response.json()
+    if (error) throw Error(error)
+    if (path) await switchLocation('folder:' + path)
+  } catch (error) {
+    message.textContent = error.message
+  } finally {
+    choose.disabled = false
+  }
 }
-document.querySelector('#home').onclick = () => switchLocation('')
 async function openExternal(folder) {
   try {
     const {text} = await browse(project, folder)
@@ -138,7 +126,7 @@ async function openExternal(folder) {
 function showLibrary(data) {
   const {items, root, external} = data
   locationPanel.hidden = false
-  locationPanel.querySelector('summary').textContent = 'Change location'
+  choose.textContent = 'Change folder'
   document.querySelector('#path').textContent = root
   state = null
   dirty = false

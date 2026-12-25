@@ -8,11 +8,9 @@ Close the launcher to end the session.
 The Windows launcher uses Node from PATH or beside start.cmd. First launch
 uses npm ci if node_modules is missing, so it needs npm and package access.
 
-1. First launch starts with no folder selected. Choose **Use personal skills**
-   for your account's `~/.claude/skills`, or choose a folder type, paste a path
-   and click **Save location**. Folder mode uses an existing directory directly.
-   Project mode uses `.claude/skills` inside the selected project. You can change
-   this later under **Change location**.
+1. Select your skills directory in the folder dialog. TeddyPath uses the
+   selected folder directly. Cancel to leave it unset or use **Change folder**
+   to switch later. On Linux the dialog requires Zenity.
 2. Create a skill, give it a unique name and describe when to use it.
    For Python steps, describe what the agent should write and run.
 3. **Preview** updates the local draft in skill.json without installing it.
