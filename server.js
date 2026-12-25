@@ -1,9 +1,10 @@
 import express from 'express'
 import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { resolve, basename, dirname } from 'node:path'
+import { resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { skillsFolder, discover, readInstalled, install } from './folders.js'
+import { locationKey, skillsFolder, discover, readInstalled, install } from './folders.js'
 import { z } from 'zod'
 
 const text = z.string().trim().min(1).max(4000)
@@ -65,15 +66,7 @@ export function createApp(file, personal = "") {
 
   const description = z.string().trim().max(1024).regex(/^[^<>]*$/).optional()
 
-  const project = z.string().trim().default('').transform(value => {
-    if (!value) return ''
-    let base = value
-    if (basename(value) === 'skills' && basename(dirname(value)) === '.claude') {
-      base = dirname(dirname(value))
-    }
-    const root = skillsFolder(base)
-    return root === skillsFolder(personal) ? '' : resolve(base)
-  })
+  const project = z.string().trim().default('').transform(value => locationKey(value, personal))
   const preview = z.boolean().default(false)
   const rootFor = skill => skillsFolder(skill.project || personal)
 
@@ -165,6 +158,7 @@ export function createApp(file, personal = "") {
   })
   app.use(express.json({ limit: '1mb' }))
   app.get('/', (_, res) => res.sendFile(fileURLToPath(new URL('index.html', import.meta.url))))
+  app.get('/location', (_, res) => res.json({suggested: resolve(personal || homedir(), '.claude', 'skills')}))
   app.get('/skills', (req, res) => {
     try {
       const selected = project.parse(req.query.project)

@@ -98,3 +98,32 @@ test('generation keeps filenames inside one folder and quotes metadata', () => {
   assert.deepEqual(Object.keys(files), ['SKILL.md', 'references/step-1.md'])
   assert.ok(files['SKILL.md'].includes(JSON.stringify(description)))
 })
+
+test('a new PC can choose a different skills directory without creating the suggested one', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'work profile '))
+  const custom = join(dir, 'Team tools')
+  mkdirSync(custom)
+  const server = createApp(join(dir, 'skill.json'), dir).listen(0, '127.0.0.1')
+  t.after(() => {
+    server.close()
+    rmSync(dir, {recursive: true, force: true})
+  })
+  await once(server, 'listening')
+  const url = 'http://127.0.0.1:' + server.address().port
+  const suggestion = await (await fetch(url + '/location')).json()
+  assert.equal(suggestion.suggested, join(dir, '.claude', 'skills'))
+  const project = 'folder:' + custom
+  const list = () => fetch(url + '/skills?' + new URLSearchParams({project}))
+  assert.equal((await (await list()).json()).root, custom)
+  const result = await fetch(url + '/skill/create', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({project, name:'Work skill', steps:['Review the request']})
+  })
+  assert.equal(result.status, 200)
+  assert.ok(existsSync(join(custom, 'work-skill', 'SKILL.md')))
+  assert.equal(existsSync(join(custom, '.claude')), false)
+  assert.equal(existsSync(join(dir, '.claude')), false)
+  rmSync(custom, {recursive: true})
+  assert.equal((await list()).status, 400)
+  assert.equal(existsSync(custom), false)
+})

@@ -27,9 +27,13 @@ h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
   <small id="path" style="overflow-wrap:anywhere"></small>
   <details><summary>Change location</summary>
     <form id="choose">
-      <input aria-label="Project folder" placeholder="Project folder or .claude/skills path" id="project" required>
-      <button>Open project skills</button>
-      <button type="button" id="home">Personal skills</button>
+      <p><button type="button" id="home">Use personal skills</button> <small id="suggestion" style="overflow-wrap:anywhere"></small></p>
+      <select aria-label="Folder type" id="kind">
+        <option value="folder">Use this skills folder directly</option>
+        <option value="project">Use .claude/skills inside this project</option>
+      </select>
+      <input aria-label="Folder path" placeholder="Paste the full path of an existing folder" id="project" required>
+      <button>Open folder</button>
     </form>
   </details>
 </div>
@@ -53,8 +57,21 @@ function button(parent, label, action, primary = false) {
   return b
 }
 const locationPanel = document.querySelector('#location')
-let project = localStorage.getItem('project') || ''
-document.querySelector('#project').value = project
+let project
+async function initialize() {
+  const {suggested} = await (await fetch('/location')).json()
+  document.querySelector('#suggestion').textContent = suggested
+  const saved = localStorage.getItem('project')
+  if (saved !== null) {
+    document.querySelector('#kind').value = saved.startsWith('folder:') ? 'folder' : 'project'
+    document.querySelector('#project').value = saved.replace(/^folder:/, '')
+    await switchLocation(saved)
+  }
+  if (!library) {
+    document.querySelector('#path').textContent = 'Choose where to find and save skills on this computer.'
+    locationPanel.querySelector('details').open = true
+  }
+}
 async function browse(selected, folder) {
   const params = new URLSearchParams({project: selected})
   if (folder) params.set('folder', folder)
@@ -79,7 +96,10 @@ async function switchLocation(selected) {
 }
 document.querySelector('#choose').onsubmit = event => {
   event.preventDefault()
-  switchLocation(document.querySelector('#project').value.trim())
+  const path = document.querySelector('#project').value.trim().replace(/^"(.+)"$/, '$1')
+  if (!path) return
+  const exact = document.querySelector('#kind').value === 'folder'
+  switchLocation(exact ? 'folder:' + path : path)
 }
 document.querySelector('#home').onclick = () => switchLocation('')
 async function openExternal(folder) {
@@ -106,7 +126,7 @@ function showLibrary(data) {
   dirty = false
   library = data
   message.textContent = ''
-  document.querySelector('#mode').textContent = project ? 'Project skills' : 'Personal skills'
+  document.querySelector('#mode').textContent = project ? 'Local skills' : 'Personal skills'
   main.replaceChildren()
   footer.replaceChildren()
   const heading = document.createElement('h2')
@@ -242,7 +262,7 @@ async function send(action, data) {
 }
 
 async function refresh() {
-  if (busy || (state && !state.id)) return
+  if (!library || busy || (state && !state.id)) return
   const previous = state
   try {
     if (!previous) {
@@ -282,7 +302,7 @@ async function sync(action, id) {
       if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
     }
     dirty = false
-    message.textContent = action === 'save' ? 'Saved to Claude skills.' : ''
+    message.textContent = action === 'save' ? 'Saved to the selected folder.' : ''
     render()
   } catch (error) {
     message.textContent = error.message
@@ -291,7 +311,7 @@ async function sync(action, id) {
     busy = false
   }
 }
-refresh()
+initialize().catch(error => { message.textContent = error.message })
 setInterval(refresh, 1000)
 </script>
 </html>

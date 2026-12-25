@@ -1,12 +1,17 @@
 # TeddyPath
 
 Create standalone Claude skills with a local editor. On Windows, double-click
-start.cmd. Otherwise use Node 22.12 or newer, run `npm ci` and `npm start`,
+start.cmd. Otherwise use a current Node.js release (minimum 18.15), run `npm ci` and `npm start`,
 then open http://127.0.0.1:47831.
 
-1. **My skills** starts in your personal `~/.claude/skills` directory.
-   Under **Change location**, enter an existing project folder or its
-   `.claude/skills` path. The browser remembers the last location.
+The Windows launcher uses Node from PATH or beside start.cmd. First launch
+uses npm ci if node_modules is missing, so it needs npm and package access.
+
+1. Choose the skills location on first launch. The personal suggestion comes
+   from the current user's home directory. You can instead paste the full path
+   of an existing skills directory or select project mode to use .claude/skills
+   under an existing project. The browser remembers this choice locally.
+   If a folder is unavailable, select another under **Change location**.
 2. Create a skill, give it a unique name and describe when to use it.
    For Python steps, describe what the agent should write and run.
 3. **Preview** updates the local draft in skill.json without installing it.

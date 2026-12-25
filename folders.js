@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join, resolve, isAbsolute } from 'node:path'
+import { join, resolve, isAbsolute, basename, dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 
@@ -8,10 +8,12 @@ function stat(path) {
 }
 
 export function skillsFolder(project = '') {
-  const base = project || homedir()
+  const exact = project.startsWith('folder:')
+  const base = exact ? project.slice('folder:'.length) : project || homedir()
   if (!isAbsolute(base) || /^[\\/]{2}/.test(base) || !stat(base)?.isDirectory()) {
-    throw Error('Enter an existing local project folder, such as C:\\Projects\\MyApp.')
+    throw Error('Choose an existing local folder using its full path.')
   }
+  if (exact) return resolve(base)
   const claude = resolve(base, '.claude')
   const root = join(claude, 'skills')
   for (const path of [claude, root]) {
@@ -19,6 +21,18 @@ export function skillsFolder(project = '') {
     if (info && !info.isDirectory()) throw Error('Expected a regular directory at ' + path)
   }
   return root
+}
+
+export function locationKey(value, personal) {
+  if (!value) return ''
+  let base = value
+  if (!value.startsWith('folder:') && basename(value) === 'skills' && basename(dirname(value)) === '.claude') {
+    base = dirname(dirname(value))
+  }
+  const root = skillsFolder(base)
+  if (root === resolve(personal || homedir(), '.claude', 'skills')) return ''
+  if (basename(root) === 'skills' && basename(dirname(root)) === '.claude') return dirname(dirname(root))
+  return 'folder:' + root
 }
 
 export function discover(root) {
