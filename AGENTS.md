@@ -1,0 +1,56 @@
+# TeddyPath engineering rules
+
+## Language and scope
+
+- [PY-01] Use Python 3.11+ for new application logic, runners, execution scripts and verifiers - Keep one implementation language and use the standard library's TOML reader.
+- [PY-02] Keep browser code focused on presentation and interaction. The existing Node.js prototype is transitional - Keep workflow decisions in Python so the editor and standalone skills can share behavior.
+- [PY-03] Never evaluate code supplied as text. Do not use `eval()`, `exec()`, dynamic expression engines or shell interpolation. Parse TOML as data and launch trusted Python files with an argument list - Keep instructions and executable code separate.
+- [PY-04] Use type hints on public contracts and named dataclasses for structured requests and results. Give mutable fields a `default_factory` - Make inputs and ownership clear across runs.
+- [PY-05] Use `pathlib.Path`, explicit UTF-8 text I/O and `sys.executable` for Python subprocesses - Support different machines, paths and Python installations.
+
+## Vertical slices
+
+- [ARCH-01] Keep each operation and its supporting code together in its feature slice - Make behavior and dependencies easy to trace.
+- [ARCH-02] Translate CLI arguments or editor requests at the boundary and present results there. Call the same underlying workflow from each entry point - Keep behavior consistent across interfaces.
+- [ARCH-03] The command is the root coordinator. Its `run()` may call use cases directly and coordinate sibling orchestrators. An orchestrator exposes only `orchestrate()` and calls use cases through `execute()`. Never call a command or another orchestrator from an orchestrator - Keep the call graph shallow.
+- [ARCH-04] Give each use case one operation with one public `execute()` function or method - Give callers a clear contract.
+- [ARCH-05] Call one use case directly. Introduce an orchestrator when several use cases form a workflow - Keep simple paths short.
+- [ARCH-06] Keep `main()` or `__main__.py` focused on dispatch. Put command-specific parsing and reporting in the owning slice - Make the entry point easy to scan.
+- [ARCH-07] Name packages for features and operations, for example `skills/save_skill/`. Keep workflow entry points at the feature root and single-operation features flat - Make related code easy to find.
+- [ARCH-08] Share skill validation and planning across preview and save. Check the complete plan before writing files - Keep previews accurate and avoid partial skills.
+- [ARCH-09] Report progress and outcomes from operation results through one reporting path - Avoid rerunning steps to reconstruct what happened.
+- [ARCH-10] Introduce a session only for state that spans interactions. Keep progress scoped to one run. Sessions may call an orchestrator or use case directly - Prevent concurrent runs from sharing mutable state.
+- [ARCH-11] Check imports and callers before moving code. Keep shared rules in the narrowest package that owns them - Avoid duplication and unnecessary dependencies.
+- [ARCH-12] Start with private helpers prefixed with `_`. Extract a module or class when a group of rules has a distinct responsibility - Keep sequencing and failures visible to the reader.
+- [ARCH-13] Pass collaborators explicitly through function parameters or constructors. Wire simple dependencies at dispatch and assemble larger workflows in the command's `create()` factory - Avoid global state and hidden dependencies.
+- [ARCH-14] Keep ordered step definitions in `skill.toml` for TOML-based skills. Keep executable operations and checks in separate Python files - Give the designer and runner one workflow definition.
+- [ARCH-15] A use case must never call a command, orchestrator or another use case, directly or through a callback. Extract shared rules into helpers - Keep coordination in one place.
+- [ARCH-16] Limit `run()` and `orchestrate()` to coordination and guards. Commands handle input and reporting. Orchestrators sequence operations and pass results between them - Keep application workflows independent of the interface.
+- [ARCH-17] Keep the body of `execute()` readable from top to bottom. Name substantial private steps and leave simple logic inline - Make each abstraction earn its place.
+- [ARCH-18] Check each result in the caller before passing it on. Keep domain validation inside the operation that owns the rule - Prevent one operation from relying on another's failure format.
+- [ARCH-19] Pass a batch to its owning use case. Handle iteration, concurrency and ordered error selection there. Never hide `execute()` calls in callbacks - Keep batch outcomes predictable.
+- [ARCH-20] Use descriptive snake_case names for orchestrator parameters and variables, such as `save_skill_orchestrator` - Identify the workflow at the call site.
+
+## Explicit flow
+
+- [EF-01] Validate inputs early and use guard clauses before accessing optional values - Keep the main path clear.
+- [EF-02] Return expected failures as values. Catch specific exceptions at the boundary that can explain or recover from them - Keep actionable failures visible.
+- [EF-03] Use `None` for absence and distinguish it from empty values, zero and `False` - Preserve the meaning of optional settings.
+- [EF-04] Name meaningful decisions and transformations. Keep related statements together and separate distinct stages with a blank line - Make execution order easy to follow.
+- [EF-05] Use named constants for domain rules and include units where needed - Make limits and timeouts understandable.
+- [EF-06] Prefer early returns, breaks and continues over nested conditionals - Keep each function at one level of detail.
+
+## Skill execution
+
+- [RUN-01] Keep `SKILL.md` small. Deliver the current instruction and necessary data only - Preserve progressive disclosure.
+- [RUN-02] A step runs in model or Python mode. Run its optional verifier only after execution succeeds. An omitted verifier passes automatically. An execution or verification failure leaves the step pending - Never skip failed work.
+- [RUN-03] Resolve bundled files relative to the skill directory. Keep per-run state outside it and avoid dependencies on the editor, MCP or machine-specific paths - Let a copied skill run independently.
+
+## Testing
+
+- [TEST-01] Keep evals out of TeddyPath. Do not create, run or commit eval suites, datasets or results. Use deterministic behavior tests with local fixtures - Make checks repeatable without model calls.
+- [TEST-02] Isolate mutable files in temporary directories and cover success, failure, retry and missing verifiers where relevant - Protect users' real libraries and verify state transitions.
+
+## Maintaining these rules
+
+- [DOC-01] Record settled conventions here as numbered rules with a reason - Keep guidance consistent across sessions.

@@ -1,3 +1,21 @@
 node_modules/
 skill.json
 skill.json.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Evals and their local artifacts
+[Ee]vals/
+[Ee]val/
+.[Ee]vals/
+[Ee]vals.*
+[Ee]val_*.py
+*_eval.py
+*_evals.py
+.[Ee]val/
+[Ee]val.*
+[Ee]val_results/
+[Ee]val-results/
