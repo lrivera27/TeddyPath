@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, cpSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -89,9 +89,16 @@ test('direct installation preserves existing skills and matches the step preview
   const foreign = join(root, 'foreign')
   mkdirSync(foreign)
   writeFileSync(join(foreign, 'SKILL.md'), 'Keep this')
-  assert.deepEqual((await call('list')).external, ['foreign'])
+  mkdirSync(join(foreign, 'references'))
+  writeFileSync(join(foreign, 'references', 'step-1.md'), 'Also has steps')
+  assert.deepEqual((await call('list')).external, [])
+  const shared = join(root, 'shared')
+  cpSync(folder, shared, {recursive:true})
+  assert.deepEqual((await call('list')).external, ['shared'])
+  assert.equal((await (await fetch(url + '/skills?folder=shared')).json()).text, entry)
   assert.equal((await request('create', {name:'Foreign', steps:['Replace']})).status, 400)
-  assert.equal((await (await fetch(url + '/skills?folder=foreign')).json()).text, 'Keep this')
+  assert.equal((await fetch(url + '/skills?folder=foreign')).status, 400)
+  assert.equal(readFileSync(join(foreign, 'SKILL.md'), 'utf8'), 'Keep this')
   assert.equal((await fetch(url + '/skills?folder=..')).status, 400)
   assert.equal((await fetch(url + '/skills', {headers: {origin: 'https://example.org'}})).status, 403)
 })

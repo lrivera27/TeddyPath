@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { locationKey, skillsFolder, discover, readInstalled, install } from './folders.js'
+import { skillInstructions, locationKey, skillsFolder, discover, readInstalled, install } from './folders.js'
 import { z } from 'zod'
 
 const text = z.string().trim().min(1).max(4000)
@@ -38,9 +38,7 @@ export function buildSkill({ name, description, steps }) {
     'description: ' + JSON.stringify(purpose),
     '---',
     '',
-    'Read [step 1](references/step-1.md) and follow it.',
-    'Open only the current step. Wait for required answers and resolve failures before following the next link.',
-    'Resolve each link relative to the file containing it.'
+    skillInstructions
   ]
   files['SKILL.md'] = entry.join('\n') + '\n'
   steps.forEach((step, i) => {

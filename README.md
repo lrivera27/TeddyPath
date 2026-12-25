@@ -19,8 +19,8 @@ uses npm ci if node_modules is missing, so it needs npm and package access.
 4. Ask Claude Code to use the skill by name. The editor can be closed.
    Step order is guided by instructions. Python steps require Python access.
 
-TeddyPath lists immediate subfolders containing SKILL.md. Other skills open
-read-only. Save refuses to replace unrelated folders or externally edited files.
+The library lists TeddyPath drafts and skills only. Copies with the generated
+SKILL.md instructions and first step intact open read-only. Save refuses to replace unrelated folders or externally edited files.
 ## Using TeddyPath with others
 
 Each person launches their own copy of the editor under their own OS account.

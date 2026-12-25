@@ -35,10 +35,30 @@ export function locationKey(value, personal) {
   return 'folder:' + root
 }
 
+// Share the exact entry text with the generator so older and copied skills
+// can be identified without a local draft or additional files.
+export const skillInstructions = [
+  'Read [step 1](references/step-1.md) and follow it.',
+  'Open only the current step. Wait for required answers and resolve failures before following the next link.',
+  'Resolve each link relative to the file containing it.'
+].join('\n')
+
+function isTeddyPathSkill(path) {
+  const references = join(path, 'references')
+  if (!stat(references)?.isDirectory() || !stat(join(references, 'step-1.md'))?.isFile()) return false
+  const entry = join(path, 'SKILL.md')
+  const info = stat(entry)
+  if (!info?.isFile() || info.size > 8192) return false
+  const content = readFileSync(entry, 'utf8').replaceAll('\r\n', '\n').trimEnd()
+  const [header, name, description, separator, blank, ...body] = content.split('\n')
+  return header === '---' && name?.startsWith('name: "') && description?.startsWith('description: "') &&
+    separator === '---' && blank === '' && body.join('\n') === skillInstructions
+}
+
 export function discover(root) {
   if (!stat(root)) return []
   return readdirSync(root, { withFileTypes: true })
-    .filter(dir => dir.isDirectory() && !dir.name.startsWith('.') && stat(join(root, dir.name, 'SKILL.md'))?.isFile())
+    .filter(dir => dir.isDirectory() && !dir.name.startsWith('.') && isTeddyPathSkill(join(root, dir.name)))
     .map(dir => dir.name)
 }
 
