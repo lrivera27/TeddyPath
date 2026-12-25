@@ -15,8 +15,8 @@
 
 - [ARCH-01] Keep each operation and its supporting code together in its feature slice - Make behavior and dependencies easy to trace.
 - [ARCH-02] Translate CLI arguments or editor requests at the boundary and present results there. Call the same underlying workflow from each entry point - Keep behavior consistent across interfaces.
-- [ARCH-03] The command is the root coordinator. Its `run()` may call use cases directly and coordinate sibling orchestrators. An orchestrator exposes only `orchestrate()` and calls use cases through `execute()`. Never call a command or another orchestrator from an orchestrator - Keep the call graph shallow.
-- [ARCH-04] Give each use case one operation with one public `execute()` function or method - Give callers a clear contract.
+- [ARCH-03] The command is the root coordinator. Its `run()` may call use cases directly and coordinate sibling orchestrators. Orchestrators call use cases through `Execute()`. Never call a command or another orchestrator from an orchestrator - Keep the call graph shallow.
+- [ARCH-04] Give each use case one operation. Each use case, orchestrator and processor must expose exactly one public method. Use `Execute()` for a use case, `Orchestrate()` for an orchestrator and `Process()` for a processor. Use these exact names and capitalization. Keep all other methods private with a leading `_` - Give callers one unambiguous entry point per role.
 - [ARCH-05] Call one use case directly. Introduce an orchestrator when several use cases form a workflow - Keep simple paths short.
 - [ARCH-06] Keep `main()` or `__main__.py` focused on dispatch. Put command-specific parsing and reporting in the owning slice - Make the entry point easy to scan.
 - [ARCH-07] Name packages for features and operations, for example `skills/save_skill/`. Keep workflow entry points at the feature root and single-operation features flat - Make related code easy to find.
@@ -28,10 +28,10 @@
 - [ARCH-13] Pass collaborators explicitly through function parameters or constructors. Wire simple dependencies at dispatch and assemble larger workflows in the command's `create()` factory - Avoid global state and hidden dependencies.
 - [ARCH-14] Keep ordered step definitions in `skill.toml` for TOML-based skills. Keep executable operations and checks in separate Python files - Give the designer and runner one workflow definition.
 - [ARCH-15] A use case must never call a command, orchestrator or another use case, directly or through a callback. Extract shared rules into helpers - Keep coordination in one place.
-- [ARCH-16] Limit `run()` and `orchestrate()` to coordination and guards. Commands handle input and reporting. Orchestrators sequence operations and pass results between them - Keep application workflows independent of the interface.
-- [ARCH-17] Keep the body of `execute()` readable from top to bottom. Name substantial private steps and leave simple logic inline - Make each abstraction earn its place.
+- [ARCH-16] Limit `run()` and `Orchestrate()` to coordination and guards. Commands handle input and reporting. Orchestrators sequence operations and pass results between them - Keep application workflows independent of the interface.
+- [ARCH-17] Write every `Execute()`, `Orchestrate()` and `Process()` as a flat sequence of named steps at one level of detail. Check each result immediately and exit on failure. Move branching and implementation details into private helpers while keeping step order and guards visible in the entry method - Let readers follow the entire operation from top to bottom.
 - [ARCH-18] Check each result in the caller before passing it on. Keep domain validation inside the operation that owns the rule - Prevent one operation from relying on another's failure format.
-- [ARCH-19] Pass a batch to its owning use case. Handle iteration, concurrency and ordered error selection there. Never hide `execute()` calls in callbacks - Keep batch outcomes predictable.
+- [ARCH-19] Pass a batch to its owning use case. Handle iteration, concurrency and ordered error selection there. Never hide `Execute()` calls in callbacks - Keep batch outcomes predictable.
 - [ARCH-20] Use descriptive snake_case names for orchestrator parameters and variables, such as `save_skill_orchestrator` - Identify the workflow at the call site.
 
 ## Explicit flow
@@ -41,7 +41,7 @@
 - [EF-03] Use `None` for absence and distinguish it from empty values, zero and `False` - Preserve the meaning of optional settings.
 - [EF-04] Name meaningful decisions and transformations. Keep related statements together and separate distinct stages with a blank line - Make execution order easy to follow.
 - [EF-05] Use named constants for domain rules and include units where needed - Make limits and timeouts understandable.
-- [EF-06] Prefer early returns, breaks and continues over nested conditionals - Keep each function at one level of detail.
+- [EF-06] Always use early exits. Use `return`, `continue` or `break` as soon as a path is complete or cannot proceed. Never nest an `if` inside a conditional branch or wrap the remaining steps in an `else` after an exit. Extract a private helper when a decision needs its own guards - Keep the main path flat and visible.
 
 ## Skill execution
 
