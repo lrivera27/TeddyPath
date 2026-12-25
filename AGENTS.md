@@ -33,6 +33,8 @@
 - [ARCH-18] Check each result in the caller before passing it on. Keep domain validation inside the operation that owns the rule - Prevent one operation from relying on another's failure format.
 - [ARCH-19] Pass a batch to its owning use case. Handle iteration, concurrency and ordered error selection there. Never hide `Execute()` calls in callbacks - Keep batch outcomes predictable.
 - [ARCH-20] Use descriptive snake_case names for orchestrator parameters and variables, such as `save_skill_orchestrator` - Identify the workflow at the call site.
+- [ARCH-21] Before delegating, the caller must know that the operation applies, that its prerequisites are met and how to handle each expected outcome. Orchestrators and processors must skip inapplicable work, stop on missing required input and propagate failures they cannot resolve. Preserve the call boundaries in ARCH-03 and ARCH-15 - Avoid invoking operations that cannot do useful work.
+- [ARCH-22] Select the operation in the caller and pass only the inputs it needs. Keep domain validation inside the selected operation. If a use case starts with a series of guards that reject unrelated modes or return without doing work, move those routing decisions to the caller - Keep each use case focused on its operation.
 
 ## Explicit flow
 
@@ -46,7 +48,7 @@
 ## Skill execution
 
 - [RUN-01] Keep `SKILL.md` small. Deliver the current instruction and necessary data only - Preserve progressive disclosure.
-- [RUN-02] A step runs in model or Python mode. Run its optional verifier only after execution succeeds. An omitted verifier passes automatically. An execution or verification failure leaves the step pending - Never skip failed work.
+- [RUN-02] A step runs in model or Python mode. Run its optional verifier only after execution succeeds. If no verifier is configured, the caller treats verification as passed without calling the verification use case. A configured verifier that cannot run is a failure. An execution or verification failure leaves the step pending - Never skip failed work.
 - [RUN-03] Resolve bundled files relative to the skill directory. Keep per-run state outside it and avoid dependencies on the editor, MCP or machine-specific paths - Let a copied skill run independently.
 
 ## Testing
