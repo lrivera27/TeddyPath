@@ -2,7 +2,7 @@ import express from 'express'
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { locationKey, skillsFolder, discover, readInstalled, install } from './folders.js'
@@ -63,10 +63,7 @@ export function libraryFile(profile = process.env.LOCALAPPDATA || resolve(homedi
 
 export function createApp(file, personal = '', session) {
   let snapshot = existsSync(file) ? readFileSync(file, 'utf8') : null
-  const saved = snapshot !== null ? JSON.parse(snapshot) : {
-    revision: randomUUID(), index: null,
-    steps: ['Ask me who the skill is for.', 'Suggest a name for the skill based on my answer.']
-  }
+  const saved = snapshot !== null ? JSON.parse(snapshot) : {skills: []}
   // The first prototype stored a single unnamed skill.
   let skills = saved.skills ?? [{ ...saved, id: saved.revision, name: 'Name a skill' }]
   const id = z.string().uuid()
@@ -74,7 +71,25 @@ export function createApp(file, personal = '', session) {
 
   const description = z.string().trim().max(1024).regex(/^[^<>]*$/).optional()
 
-  const project = z.string().trim().default('').transform(value => locationKey(value, personal))
+  const configFile = resolve(dirname(file), 'config.json')
+  const config = z.discriminatedUnion('type', [
+    z.object({type: z.literal('personal')}),
+    z.object({type: z.literal('folder'), path: z.string().trim().min(1)}),
+    z.object({type: z.literal('project'), path: z.string().trim().min(1)})
+  ])
+
+  function savedLocation() {
+    if (!existsSync(configFile)) return null
+    const value = config.parse(JSON.parse(readFileSync(configFile, 'utf8')))
+    if (value.type === 'personal') return ''
+    return value.type === 'folder' ? 'folder:' + value.path : value.path
+  }
+
+  const project = z.string().optional().transform(value => {
+    const selected = value ?? savedLocation()
+    if (selected === null) throw Error('Choose a skills location first.')
+    return locationKey(selected, personal)
+  })
   const preview = z.boolean().default(false)
   const rootFor = skill => skillsFolder(skill.project || personal)
 
@@ -175,16 +190,24 @@ export function createApp(file, personal = '', session) {
     next()
   })
   app.use(express.json({ limit: '1mb' }))
-  const preferences = file + '.location'
-  app.get('/location', (_, res) => res.json({
-    suggested: resolve(personal || homedir(), '.claude', 'skills'),
-    saved: existsSync(preferences) ? readFileSync(preferences, 'utf8') : null
-  }))
+  app.get('/location', (_, res) => {
+    try {
+      res.json({saved: savedLocation()})
+    } catch {
+      res.json({saved: null, error: 'Cannot read config.json. Choose a location to replace it.'})
+    }
+  })
   app.post('/location', (req, res) => {
     try {
       const selected = z.string().parse(req.body.project)
-      project.parse(selected)
-      writeFileSync(preferences, selected, {mode: 0o600})
+      const key = project.parse(selected)
+      discover(rootFor({project: key}))
+      let value = {type: 'personal'}
+      if (selected.startsWith('folder:')) value = {type: 'folder', path: selected.slice(7)}
+      else if (selected) value = {type: 'project', path: selected}
+      const temp = configFile + '.' + randomUUID() + '.tmp'
+      writeFileSync(temp, JSON.stringify(config.parse(value), null, 2) + '\n', {mode: 0o600, flag: 'wx'})
+      renameSync(temp, configFile)
       res.sendStatus(204)
     } catch (error) {
       res.status(400).json({error: error.message})

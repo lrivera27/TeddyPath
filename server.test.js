@@ -30,6 +30,11 @@ test('direct installation preserves existing skills and matches the step preview
     assert.equal(response.status, 200)
     return response.json()
   }
+  const configure = await fetch(url + '/location', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({project:''})
+  })
+  assert.equal(configure.status, 204)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'config.json'))), {type:'personal'})
   const {items:[legacy], root} = await call('list')
   assert.equal(legacy.step, 1)
   assert.equal(legacy.steps, undefined)
@@ -99,7 +104,7 @@ test('generation keeps filenames inside one folder and quotes metadata', () => {
   assert.ok(files['SKILL.md'].includes(JSON.stringify(description)))
 })
 
-test('a new PC can choose a different skills directory without creating the suggested one', async t => {
+test('first launch stays unconfigured until a valid location is saved', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'work profile '))
   const custom = join(dir, 'Team tools')
   mkdirSync(custom)
@@ -110,9 +115,20 @@ test('a new PC can choose a different skills directory without creating the sugg
   })
   await once(server, 'listening')
   const url = 'http://127.0.0.1:' + server.address().port
-  const suggestion = await (await fetch(url + '/location')).json()
-  assert.equal(suggestion.suggested, join(dir, '.claude', 'skills'))
+  const file = join(dir, 'config.json')
+  const location = async () => (await fetch(url + '/location')).json()
+  const choose = project => fetch(url + '/location', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({project})
+  })
+  assert.deepEqual(await location(), {saved:null})
+  assert.equal((await fetch(url + '/skills')).status, 400)
+  assert.equal((await choose(join(dir, 'missing'))).status, 400)
+  assert.equal(existsSync(file), false)
   const project = 'folder:' + custom
+  assert.equal((await choose(project)).status, 204)
+  assert.deepEqual(JSON.parse(readFileSync(file)), {type:'folder',path:custom})
+  assert.equal((await choose(join(dir, 'missing'))).status, 400)
+  assert.deepEqual(await location(), {saved:project})
   const list = () => fetch(url + '/skills?' + new URLSearchParams({project}))
   assert.equal((await (await list()).json()).root, custom)
   const result = await fetch(url + '/skill/create', {
@@ -126,6 +142,11 @@ test('a new PC can choose a different skills directory without creating the sugg
   rmSync(custom, {recursive: true})
   assert.equal((await list()).status, 400)
   assert.equal(existsSync(custom), false)
+  assert.equal((await fetch(url + '/skills')).status, 400)
+  writeFileSync(file, '{broken')
+  assert.equal((await location()).saved, null)
+  assert.equal((await choose(dir)).status, 204)
+  assert.deepEqual(JSON.parse(readFileSync(file)), {type:'project', path:dir})
 })
 
 test('two users have independent libraries, locations and session access', async t => {
@@ -155,10 +176,11 @@ test('two users have independent libraries, locations and session access', async
   assert.equal((await first('/skill/create', draft)).status, 200)
   assert.equal((await first('/skills', undefined, 'second-session')).status, 401)
   assert.equal((await second('/skill/create', draft, 'first-session')).status, 401)
-  assert.equal((await (await second('/skills')).json()).items.length, 1)
+  assert.equal((await second('/skills')).status, 400)
+  assert.equal((await second('/skill/create', draft)).status, 400)
   assert.equal((await (await second('/location')).json()).saved, null)
   const restarted = await launch('first', 'fresh-session')
   assert.equal((await (await restarted('/location')).json()).saved, project)
-  assert.equal((await (await restarted('/skills')).json()).items.length, 2)
+  assert.equal((await (await restarted('/skills')).json()).items.length, 1)
   assert.equal((await restarted('/location', undefined, 'first-session')).status, 401)
 })

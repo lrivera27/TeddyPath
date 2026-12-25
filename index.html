@@ -27,13 +27,14 @@ h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
   <small id="path" style="overflow-wrap:anywhere"></small>
   <details><summary>Change location</summary>
     <form id="choose">
-      <p><button type="button" id="home">Use personal skills</button> <small id="suggestion" style="overflow-wrap:anywhere"></small></p>
-      <select aria-label="Folder type" id="kind">
+      <p><button type="button" id="home">Use personal skills</button></p>
+      <select aria-label="Folder type" id="kind" required>
+        <option value="" disabled selected>Choose a folder type</option>
         <option value="folder">Use this skills folder directly</option>
         <option value="project">Use .claude/skills inside this project</option>
       </select>
       <input aria-label="Folder path" placeholder="Paste the full path of an existing folder" id="project" required>
-      <button>Open folder</button>
+      <button>Save location</button>
     </form>
   </details>
 </div>
@@ -70,15 +71,16 @@ async function api(path, options = {}) {
 }
 let project
 async function initialize() {
-  const {suggested, saved} = await (await api('/location')).json()
-  document.querySelector('#suggestion').textContent = suggested
+  const {saved, error} = await (await api('/location')).json()
+  if (error) message.textContent = error
   if (saved !== null) {
-    document.querySelector('#kind').value = saved.startsWith('folder:') ? 'folder' : 'project'
+    document.querySelector('#kind').value = saved === '' ? '' : saved.startsWith('folder:') ? 'folder' : 'project'
     document.querySelector('#project').value = saved.replace(/^folder:/, '')
     await switchLocation(saved, false)
   }
   if (!library) {
-    document.querySelector('#path').textContent = 'Choose where to find and save skills on this computer.'
+    document.querySelector('#path').textContent = 'No skills folder selected.'
+    locationPanel.querySelector('summary').textContent = 'Choose a location'
     locationPanel.querySelector('details').open = true
   }
 }
@@ -136,6 +138,7 @@ async function openExternal(folder) {
 function showLibrary(data) {
   const {items, root, external} = data
   locationPanel.hidden = false
+  locationPanel.querySelector('summary').textContent = 'Change location'
   document.querySelector('#path').textContent = root
   state = null
   dirty = false
