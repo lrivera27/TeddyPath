@@ -27,10 +27,9 @@ h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
 <main></main>
 <footer></footer>
 <p id="message" role="status"></p>
-<details><summary>Connect an agent</summary>
-<p>Keep the server running. Open the TeddyPath folder as a trusted Codex project in a new session. Its project configuration connects to</p>
-<code>http://127.0.0.1:47831/mcp</code>
-<p>In a new Codex session, try “Use TeddyPath to list my skills, open “Name a skill” and add a final review step.” Save your edits first.</p>
+<details><summary>Use an exported skill</summary>
+<p>Extract the ZIP and place its folder in your agent’s skills directory. For a project, use <code>.agents/skills/</code> for Codex or <code>.claude/skills/</code> for Claude Code.</p>
+<p>Open a new session and ask for the skill by name. You can close TeddyPath.</p>
 </details>
 <script>
 const main = document.querySelector('main')
@@ -84,7 +83,7 @@ function render() {
   main.replaceChildren()
   footer.replaceChildren()
   const {steps, mode} = state
-  document.querySelector('#mode').textContent = mode === 'edit' ? 'Skill designer' : 'Model view'
+  document.querySelector('#mode').textContent = mode === 'edit' ? 'Skill designer' : 'Preview'
   if (mode !== 'edit') {
     const title = document.createElement("h2")
     title.textContent = state.name
@@ -103,6 +102,13 @@ function render() {
   name.setAttribute('aria-label', 'Skill name')
   name.oninput = () => { state.name = name.value; dirty = true }
   main.append(name)
+  const description = document.createElement('input')
+  description.placeholder = 'When should an agent use this skill? (optional)'
+  description.setAttribute('aria-label', 'Skill description')
+  description.maxLength = 1024
+  description.value = state.description || ''
+  description.oninput = () => { state.description = description.value; dirty = true }
+  main.append(description)
   steps.forEach((step, i) => {
     const row = document.createElement('section')
     const label = document.createElement('b')
@@ -128,7 +134,7 @@ function render() {
     field.setAttribute('aria-label', label.textContent)
     field.value = typeof step === 'string' ? step : step.python
     const hint = document.createElement('small')
-    hint.textContent = 'Describe what the program should do. The connected agent writes and runs the Python code.'
+    hint.textContent = 'Describe what the program should do. The agent using this skill writes and runs the Python code.'
     function showType() {
       hint.hidden = type.value !== 'python'
       field.placeholder = hint.hidden ? 'Tell the agent what to do' : 'Example: Count the words in each text file in this folder and print a table.'
@@ -153,12 +159,21 @@ function render() {
     main.lastChild.lastChild.focus()
   }).disabled = steps.length >= 50
   button(footer, 'Save', () => sync('save'))
-  button(footer, 'Save & run', () => sync('start'), true)
+  button(footer, 'Preview', () => sync('start'))
+  button(footer, 'Save & export ZIP', () => sync('export'), true)
 }
 async function send(action, data) {
   const response = await fetch('/skill/' + action, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   })
+  if (action === 'export' && response.ok) {
+    const link = document.createElement('a')
+    link.download = response.headers.get('Content-Disposition').split('filename=')[1].replaceAll('"', '')
+    link.href = URL.createObjectURL(await response.blob())
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    return
+  }
   const result = await response.json()
   if (!response.ok) throw Error(result.error)
   return result
@@ -193,16 +208,18 @@ async function sync(action, id) {
     } else {
       if (state.mode === 'edit') {
         if (!state.name.trim()) throw Error('Enter a skill name.')
+        if (/[<>]/.test(state.description || '')) throw Error('Remove angle brackets from the description.')
         if (state.steps.some(step => {
           const text = (typeof step === "string" ? step : step.python).trim()
           return !text || text.length > 4000
         })) throw Error('Each step needs 1–4000 characters.')
         state = await send(state.id ? 'save' : 'create', state)
       }
-      if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
+      if (action === 'export') await send('export', {id: state.id, revision: state.revision})
+      else if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
     }
     dirty = false
-    message.textContent = action === 'save' ? 'Saved locally.' : ''
+    message.textContent = action === 'export' ? 'Saved. Extract the ZIP into your skills folder.' : action === 'save' ? 'Saved locally.' : ''
     render()
   } catch (error) {
     message.textContent = error.message
