@@ -15,6 +15,5 @@ if not exist node_modules (
     exit /b 1
   )
 )
-start "" http://127.0.0.1:47831
-node server.js
+node server.js --open
 pause

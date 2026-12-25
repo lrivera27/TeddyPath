@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
-import { createApp, buildSkill } from './server.js'
+import { createApp, buildSkill, libraryFile } from './server.js'
 
 test('direct installation preserves existing skills and matches the step preview', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'teddypath-'))
@@ -126,4 +126,39 @@ test('a new PC can choose a different skills directory without creating the sugg
   rmSync(custom, {recursive: true})
   assert.equal((await list()).status, 400)
   assert.equal(existsSync(custom), false)
+})
+
+test('two users have independent libraries, locations and session access', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'profiles-'))
+  const servers = []
+  t.after(() => {
+    for (const server of servers) server.close()
+    rmSync(dir, {recursive: true, force: true})
+  })
+  async function launch(user, key) {
+    const profile = join(dir, user)
+    const server = createApp(libraryFile(profile), profile, key).listen(0, '127.0.0.1')
+    servers.push(server)
+    await once(server, 'listening')
+    const url = 'http://127.0.0.1:' + server.address().port
+    return (path, body, token = key) => fetch(url + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
+      body: JSON.stringify(body)
+    })
+  }
+  const first = await launch('first', 'first-session')
+  const second = await launch('second', 'second-session')
+  const project = join(dir, 'first')
+  assert.equal((await first('/location', {project})).status, 204)
+  const draft = {name:'Private draft', steps:['First step'], preview:true}
+  assert.equal((await first('/skill/create', draft)).status, 200)
+  assert.equal((await first('/skills', undefined, 'second-session')).status, 401)
+  assert.equal((await second('/skill/create', draft, 'first-session')).status, 401)
+  assert.equal((await (await second('/skills')).json()).items.length, 1)
+  assert.equal((await (await second('/location')).json()).saved, null)
+  const restarted = await launch('first', 'fresh-session')
+  assert.equal((await (await restarted('/location')).json()).saved, project)
+  assert.equal((await (await restarted('/skills')).json()).items.length, 2)
+  assert.equal((await restarted('/location', undefined, 'first-session')).status, 401)
 })

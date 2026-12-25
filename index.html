@@ -57,15 +57,25 @@ function button(parent, label, action, primary = false) {
   return b
 }
 const locationPanel = document.querySelector('#location')
+const token = location.hash.slice(1) || sessionStorage.getItem('session')
+if (location.hash) {
+  sessionStorage.setItem('session', token)
+  history.replaceState(null, '', location.pathname)
+}
+async function api(path, options = {}) {
+  const headers = {...options.headers, Authorization: 'Bearer ' + token}
+  const response = await fetch(path, {...options, headers})
+  if (response.status === 401) throw Error('Open the private link from your TeddyPath launcher.')
+  return response
+}
 let project
 async function initialize() {
-  const {suggested} = await (await fetch('/location')).json()
+  const {suggested, saved} = await (await api('/location')).json()
   document.querySelector('#suggestion').textContent = suggested
-  const saved = localStorage.getItem('project')
   if (saved !== null) {
     document.querySelector('#kind').value = saved.startsWith('folder:') ? 'folder' : 'project'
     document.querySelector('#project').value = saved.replace(/^folder:/, '')
-    await switchLocation(saved)
+    await switchLocation(saved, false)
   }
   if (!library) {
     document.querySelector('#path').textContent = 'Choose where to find and save skills on this computer.'
@@ -75,17 +85,22 @@ async function initialize() {
 async function browse(selected, folder) {
   const params = new URLSearchParams({project: selected})
   if (folder) params.set('folder', folder)
-  const response = await fetch('/skills?' + params)
+  const response = await api('/skills?' + params)
   const result = await response.json()
   if (!response.ok) throw Error(result.error)
   return result
 }
-async function switchLocation(selected) {
+async function switchLocation(selected, remember = true) {
   busy = true
   try {
     const result = await browse(selected)
+    if (remember) {
+      const response = await api('/location', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({project: selected})
+      })
+      if (!response.ok) throw Error((await response.json()).error)
+    }
     project = selected
-    localStorage.setItem('project', project)
     locationPanel.querySelector('details').open = false
     showLibrary(result)
   } catch (error) {
@@ -253,7 +268,7 @@ function render() {
   footer.append(target)
 }
 async function send(action, data) {
-  const response = await fetch('/skill/' + action, {
+  const response = await api('/skill/' + action, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   })
   const result = await response.json()

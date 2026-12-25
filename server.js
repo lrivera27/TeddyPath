@@ -1,6 +1,7 @@
 import express from 'express'
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -54,8 +55,15 @@ export function buildSkill({ name, description, steps }) {
 
 const revision = z.string().uuid()
 
-export function createApp(file, personal = "") {
-  const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {
+export function libraryFile(profile = process.env.LOCALAPPDATA || resolve(homedir(), '.local', 'share')) {
+  const directory = resolve(profile, 'TeddyPath')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  return resolve(directory, 'skill.json')
+}
+
+export function createApp(file, personal = '', session) {
+  let snapshot = existsSync(file) ? readFileSync(file, 'utf8') : null
+  const saved = snapshot !== null ? JSON.parse(snapshot) : {
     revision: randomUUID(), index: null,
     steps: ['Ask me who the skill is for.', 'Suggest a name for the skill based on my answer.']
   }
@@ -103,8 +111,13 @@ export function createApp(file, personal = "") {
       throw Error('Choose a different skill name.')
     }
     function commit() {
-      writeFileSync(file + '.tmp', JSON.stringify({ skills: next }, null, 2))
-      renameSync(file + '.tmp', file)
+      const current = existsSync(file) ? readFileSync(file, 'utf8') : null
+      if (current !== snapshot) throw Error('Your library changed in another session. Reopen TeddyPath before saving.')
+      const nextSnapshot = JSON.stringify({ skills: next }, null, 2)
+      const temp = file + '.' + randomUUID() + '.tmp'
+      writeFileSync(temp, nextSnapshot, {flag: 'wx', mode: 0o600})
+      renameSync(temp, file)
+      snapshot = nextSnapshot
       skills = next
       return view(updated)
     }
@@ -156,9 +169,27 @@ export function createApp(file, personal = "") {
     res.set('Cache-Control', 'no-store')
     next()
   })
-  app.use(express.json({ limit: '1mb' }))
   app.get('/', (_, res) => res.sendFile(fileURLToPath(new URL('index.html', import.meta.url))))
-  app.get('/location', (_, res) => res.json({suggested: resolve(personal || homedir(), '.claude', 'skills')}))
+  app.use((req, res, next) => {
+    if (session && req.headers.authorization !== 'Bearer ' + session) return res.sendStatus(401)
+    next()
+  })
+  app.use(express.json({ limit: '1mb' }))
+  const preferences = file + '.location'
+  app.get('/location', (_, res) => res.json({
+    suggested: resolve(personal || homedir(), '.claude', 'skills'),
+    saved: existsSync(preferences) ? readFileSync(preferences, 'utf8') : null
+  }))
+  app.post('/location', (req, res) => {
+    try {
+      const selected = z.string().parse(req.body.project)
+      project.parse(selected)
+      writeFileSync(preferences, selected, {mode: 0o600})
+      res.sendStatus(204)
+    } catch (error) {
+      res.status(400).json({error: error.message})
+    }
+  })
   app.get('/skills', (req, res) => {
     try {
       const selected = project.parse(req.query.project)
@@ -187,6 +218,15 @@ export function createApp(file, personal = "") {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const file = fileURLToPath(new URL('skill.json', import.meta.url))
-  createApp(file).listen(47831, '127.0.0.1', () => console.log('TeddyPath http://127.0.0.1:47831'))
+  const session = randomUUID()
+  const app = createApp(libraryFile(), '', session)
+  const server = app.listen(0, '127.0.0.1', () => {
+    const url = 'http://127.0.0.1:' + server.address().port + '/#' + session
+    console.log('Open this private TeddyPath link in your browser. Keep this window open.')
+    console.log(url)
+    if (process.platform === 'win32' && process.argv.includes('--open')) {
+      const browser = spawn('explorer.exe', [url], { windowsHide: true, stdio: 'ignore' })
+      browser.on('error', () => console.log('Open the link above manually.'))
+    }
+  })
 }
