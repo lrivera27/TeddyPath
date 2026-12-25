@@ -1,0 +1,16 @@
+[[steps]]
+name = "Choose the orders file"
+mode = "model"
+instruction = "Use the orders CSV supplied by the user. If missing, ask for it. Pass its path to next."
+verify = "steps/check_input.py"
+
+[[steps]]
+name = "Count duplicate orders"
+mode = "python"
+execute = "steps/count.py"
+verify = "steps/check_result.py"
+
+[[steps]]
+name = "Explain the result"
+mode = "model"
+instruction = "Report the extra row count, total rows, and repeated IDs. Recommend a review before removing anything."

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TeddyPath · Duplicate check</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 system-ui;background:#f7f7f1;color:#203630;margin:0 auto;max-width:900px;padding:4vh 5vw}
+header,nav,li{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;color:#23634f}h1{font-size:clamp(26px,5vw,38px);letter-spacing:-.04em;margin:.6em 0 .25em}
+p{margin:6px 0 16px}small{color:#51675f}
+section{background:white;border:1px solid #dce2da;border-radius:18px;padding:20px;margin:16px 0}
+ol{padding:0;margin:0}li{padding:12px 0;border-bottom:1px solid #e3e9e4}li:last-child{border:none}
+li span{color:#5b6c61;font-size:14px;margin-left:auto}li.active{color:#965000}li.done{color:#177154}
+button{padding:10px 15px;border:1px solid #bbcac2;border-radius:9px;background:white;color:inherit;font:600 14px system-ui;cursor:pointer}
+.primary{background:#196148;color:white;border-color:#196148}button:disabled{opacity:.45}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 ui-monospace,monospace;margin:10px 0 18px}
+details{margin:12px 0}summary{cursor:pointer;font-weight:600}
+#console{background:#18382f;color:#edf8ed}#console small{color:#b9dbcc}
+#result{background:#e3f3e9;padding:12px;border-radius:10px}#result:empty{display:none}
+#console.blocked{background:#65380e}
+</style>
+<header><b>TeddyPath</b><small>Interactive example · Python 3.11+</small></header>
+<h1>Check orders for duplicates</h1>
+<p>Try a missing file, then supply the sample. You play the agent. Python runs the checks.</p>
+<details><summary>View orders.csv</summary><pre id="csv"></pre></details>
+<section><ol>
+<li><b>1 · Choose the file</b><small>Agent + verifier</small><span>Waiting</span></li>
+<li><b>2 · Count duplicates</b><small>Python + verifier</small><span>Waiting</span></li>
+<li><b>3 · Explain the result</b><small>Agent</small><span>Waiting</span></li>
+</ol></section>
+<p id="result"></p>
+<section id="console"><small>Runner output</small><pre id="log" aria-live="polite">Starting…</pre><nav></nav></section>
+<details><summary>Run history</summary><pre id="history"></pre></details>
+<script>
+const get = id => document.getElementById(id)
+const nav = document.querySelector('nav')
+function button(label, action, primary=false) {
+  const b = document.createElement('button')
+  b.textContent = label
+  b.className = primary ? 'primary' : ''
+  b.onclick = () => run(action)
+  nav.append(b)
+}
+async function run(action) {
+  nav.replaceChildren()
+  try {
+    const response = await fetch('/' + action,{method:'POST'})
+    const {stage,output,blocked,result,error} = await response.json()
+    if (error) throw Error(error)
+    if (action === 'start') {
+      get('history').textContent = ''
+      get('result').textContent = ''
+    }
+    get('history').textContent += output + '\n\n'
+    get('log').textContent = output
+    get('console').classList.toggle('blocked', Boolean(blocked))
+    const active = {input:0,report:2,done:3}[stage]
+    document.querySelectorAll('li').forEach((row,i) => {
+      row.className = i < active ? 'done' : i === active ? 'active' : ''
+      row.querySelector('span').textContent = i < active ? (i===2?'Complete':'✓ Verified') : i===active ? (blocked?'Blocked':'Your turn') : 'Waiting'
+    })
+    if (stage === 'input') {
+      if (!blocked) button('Try without a file','missing')
+      button('Use orders.csv','sample',true)
+    }
+    if (result) {
+      get('result').textContent = 'Example reply · ' + result.extra_rows + ' of ' + result.rows + ' rows are extra. Review ' + result.repeated_ids.join(' and ') + ' before removing anything.'
+      button('Finish without a verifier','finish',true)
+    }
+    if (stage !== 'input' || blocked) button('Restart','start')
+  } catch(error) {
+    get('log').textContent = error.message
+    button('Retry','start')
+  }
+}
+fetch('/sample').then(r => r.text()).then(text => get('csv').textContent = text)
+run('start')
+</script>
+</html>

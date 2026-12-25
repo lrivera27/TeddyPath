@@ -44,3 +44,26 @@ already exists there. A shared checkout's old library is never imported
 automatically.
 
 Run `npm test` to test installation, preview and conflict handling in temporary folders.
+
+## Try the standalone runner prototype
+
+With Python 3.11+ on PATH as `python`, run `node examples/demo/demo.js` and
+open the printed local address. Try the missing file, use the sample, then finish.
+This single-user demo plays the agent role through buttons and a sample reply.
+The input check, counting script and result check actually run.
+
+The example under `examples/duplicate-check` runs independently from the editor.
+To try it directly, start in the repository root and run these commands in order.
+Replace RUN_DIR with the first line printed by start. The first next deliberately
+fails. The next call retries with a six-row sample. Explain the result before
+the final next. The run directory retains the input path and report until removed.
+
+```text
+python examples/duplicate-check/runner.py start
+python examples/duplicate-check/runner.py next "RUN_DIR"
+python examples/duplicate-check/runner.py next "RUN_DIR" examples/demo/orders.csv
+python examples/duplicate-check/runner.py next "RUN_DIR"
+```
+
+Only run scripts from trusted skills. This example explores a TOML format.
+The editor still saves the existing Markdown format.
