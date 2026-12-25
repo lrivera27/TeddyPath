@@ -40,16 +40,24 @@ test('the browser and MCP share a draft and advance one step at a time', async t
   const duplicate = await client.callTool({name: 'create', arguments: {name: 'review', steps: ['different']}})
   assert.equal(duplicate.isError, true)
   assert.equal((await call('list')).length, 2)
-  const steps = ['First', 'Hidden until complete']
+  const invalid = await client.callTool({name: 'save', arguments: {
+    id, revision: draft.revision, steps: [{python: '   '}]
+  }})
+  assert.equal(invalid.isError, true)
+  const steps = ['First', {python: 'Count the words in notes.txt.'}, 'Summarize the result']
   const saved = await call('save', { id, revision: draft.revision, steps })
   assert.deepEqual((await read()).steps, steps)
   const first = await (await post('start', saved.revision)).json()
   assert.deepEqual(await call('inspect', {id}), { id, name, revision: first.revision, step: 1, mode: 'run', instruction: 'First' })
   const second = await call('complete', { id, revision: first.revision })
-  assert.equal(second.instruction, steps[1])
+  assert.match(second.instruction, /Write and run a Python program/)
+  assert.ok(second.instruction.includes(steps[1].python))
+  assert.ok(!second.instruction.includes(steps[2]))
   assert.equal((await post('complete', first.revision)).status, 400)
   assert.deepEqual(await read(), second)
-  await post('complete', second.revision)
+  const third = await (await post('complete', second.revision)).json()
+  assert.equal(third.instruction, steps[2])
+  await post('complete', third.revision)
   assert.equal((await call('inspect', {id})).mode, 'done')
   assert.equal((await call('inspect', { id: legacy.id })).instruction, 'Keep me')
   const reopened = createApp(file).listen(0, '127.0.0.1')

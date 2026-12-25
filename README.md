@@ -13,6 +13,17 @@ outside version control. Any local client with access to the port can edit the d
 2. Complete each step in the browser or through MCP. Completion is self-reported.
 3. **My skills** keeps your place when switching skills. Back to editor ends the run and restores the full draft.
 
+## Python steps
+
+Choose **Python** in a step’s dropdown and describe the result in plain language.
+For example, “Count the rows in sales.csv by region and print a table.”
+Save & run previews the instruction. A connected agent running the skill writes
+and runs the program with its own tools and permissions. TeddyPath does not
+execute Python or verify success. The generated code can differ between runs.
+
+MCP accepts a mixture of instructions and Python descriptions in `steps`,
+for example `["Ask for a filename", {"python":"Count the lines in that file."}]`.
+
 ## Try it with Codex
 
 Start the server first, then open this folder as a trusted Codex project in a new session.

@@ -7,12 +7,12 @@
 body{font:16px/1.5 system-ui;background:#faf8f4;color:#302d29;max-width:640px;margin:6vh auto;padding:0 20px}
 header,footer,section{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,footer{justify-content:space-between}
-button,textarea,input{font:inherit;border:1px solid #d6d1c9;border-radius:8px;background:white;padding:8px 14px;color:inherit}
+button,textarea,input,select{font:inherit;border:1px solid #d6d1c9;border-radius:8px;background:white;padding:8px 14px;color:inherit}
 button{cursor:pointer}button:hover{border-color:#267058}button:disabled{opacity:.45;cursor:default}
 .primary{background:#22644f;color:white}
 section,article{padding:16px;background:white;border:1px solid #dedbd3;border-radius:12px}
 section+section,footer{margin-top:16px}
-section b{margin-right:auto}textarea{width:100%;resize:vertical}article{white-space:pre-wrap;overflow-wrap:anywhere}
+section small{flex-basis:100%}section b{margin-right:auto}textarea{width:100%;resize:vertical}article{white-space:pre-wrap;overflow-wrap:anywhere}
 small{color:#53635d}#message{color:#973f21}code{overflow-wrap:anywhere}
 input{box-sizing:border-box;width:100%;margin:6px 0 16px;font-weight:600}
 .skill{display:flex;align-items:center;text-align:left;width:100%;padding:18px;gap:14px;margin-bottom:10px}
@@ -103,11 +103,16 @@ function render() {
   name.setAttribute('aria-label', 'Skill name')
   name.oninput = () => { state.name = name.value; dirty = true }
   main.append(name)
-  steps.forEach((text, i) => {
+  steps.forEach((step, i) => {
     const row = document.createElement('section')
     const label = document.createElement('b')
     label.textContent = 'Step ' + (i + 1)
-    row.append(label)
+    const type = document.createElement('select')
+    type.setAttribute('aria-label', label.textContent + ' type')
+    type.add(new Option('Instruction', 'instruction'))
+    type.add(new Option('Python', 'python'))
+    type.value = typeof step === 'string' ? 'instruction' : 'python'
+    row.append(label, type)
     button(row, 'Move up', () => {
       steps.splice(i - 1, 0, ...steps.splice(i, 1))
       dirty = true
@@ -121,9 +126,24 @@ function render() {
     const field = document.createElement('textarea')
     field.rows = 3
     field.setAttribute('aria-label', label.textContent)
-    field.value = text
-    field.oninput = () => { steps[i] = field.value; dirty = true }
-    row.append(field)
+    field.value = typeof step === 'string' ? step : step.python
+    const hint = document.createElement('small')
+    hint.textContent = 'Describe what the program should do. The connected agent writes and runs the Python code.'
+    function showType() {
+      hint.hidden = type.value !== 'python'
+      field.placeholder = hint.hidden ? 'Tell the agent what to do' : 'Example: Count the words in each text file in this folder and print a table.'
+    }
+    function updateStep() {
+      steps[i] = type.value === 'python' ? { python: field.value } : field.value
+      dirty = true
+    }
+    type.onchange = () => {
+      updateStep()
+      showType()
+    }
+    field.oninput = updateStep
+    showType()
+    row.append(hint, field)
     main.append(row)
   })
   button(footer, '+ Add step', () => {
@@ -173,7 +193,10 @@ async function sync(action, id) {
     } else {
       if (state.mode === 'edit') {
         if (!state.name.trim()) throw Error('Enter a skill name.')
-        if (state.steps.some(s => !s.trim() || s.trim().length > 4000)) throw Error('Each step needs 1–4000 characters.')
+        if (state.steps.some(step => {
+          const text = (typeof step === "string" ? step : step.python).trim()
+          return !text || text.length > 4000
+        })) throw Error('Each step needs 1–4000 characters.')
         state = await send(state.id ? 'save' : 'create', state)
       }
       if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})

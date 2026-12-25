@@ -6,7 +6,20 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 
-const steps = z.array(z.string().trim().min(1).max(4000)).min(1).max(50)
+const text = z.string().trim().min(1).max(4000)
+const pythonStep = z.object({
+  python: text.describe('Describe what the agent should write and run in Python.')
+}).strict()
+const steps = z.array(z.union([text, pythonStep])).min(1).max(50)
+
+function instructionFor(step) {
+  if (typeof step === 'string') return step
+  return [
+    'Write and run a Python program for this task:',
+    step.python,
+    'Report the result. If you cannot run it or it fails, explain why and leave this step open.'
+  ].join('\n\n')
+}
 const revision = z.string().uuid()
 
 export function createApp(file) {
@@ -29,7 +42,7 @@ export function createApp(file) {
     const header = { id, name, revision }
     if (index === null) return { ...header, mode: 'edit', steps }
     if (index === steps.length) return { ...header, mode: 'done' }
-    return { ...header, mode: 'run', step: index + 1, instruction: steps[index] }
+    return { ...header, mode: 'run', step: index + 1, instruction: instructionFor(steps[index]) }
   }
 
   function list() {
