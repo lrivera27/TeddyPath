@@ -3,12 +3,13 @@
 ## Language and scope
 
 - [PY-01] Use Python 3.11+ for new application logic, runners, execution scripts and verifiers - Keep one implementation language and use the standard library's TOML reader.
-- [PY-02] Keep browser code focused on presentation and interaction. The existing Node.js prototype is transitional - Keep workflow decisions in Python so the editor and standalone skills can share behavior.
+- [PY-02] Use only the Python standard library and local browser assets for the app, build, examples, tests and generated skills. No third-party modules, Node.js, package installs, downloads or external services - Keep every required workflow offline.
 - [PY-03] Never evaluate code supplied as text. Do not use `eval()`, `exec()`, dynamic expression engines or shell interpolation. Parse TOML as data and launch trusted Python files with an argument list - Keep instructions and executable code separate.
 - [PY-04] All Python must be statically typed, including private helpers, scripts, generated code, examples and tests. Annotate parameters and return types, including `-> None`. Annotate fields, module data and values from untyped boundaries. Allow precise local inference - Keep every operation type-checkable.
 - [PY-05] Use `pathlib.Path`, explicit UTF-8 text I/O and `sys.executable` for Python subprocesses - Support different machines, paths and Python installations.
 - [PY-06] Use named dataclasses for structured requests and results and `TypedDict` for serialized mappings. Give mutable dataclass fields a `default_factory` - Keep data shapes and ownership explicit.
-- [PY-07] Run `python -m mypy` from the repository root after Python changes. Fix type errors without bypassing checks with `Any` or blanket ignores - Keep strict typing consistent across contributors.
+- [PY-07] Keep strict type hints without `Any` or blanket ignores. Check annotations with the offline tests. Run strict mypy only when already available independently, never install or require it - Preserve typing without external dependencies.
+- [PY-08] Launch the editor in a standalone app window using an installed browser, as PeekCub does. Keep the server local to the session and stop it after the window closes - Make the editor usable by double-clicking without a background service.
 
 ## Vertical slices
 

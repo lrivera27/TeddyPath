@@ -1,6 +1,6 @@
 [tool.mypy]
 python_version = "3.11"
-files = ["."]
+files = [".", "TeddyPath.pyw"]
 strict = true
 disallow_any_explicit = true
-exclude = '(^|/)(node_modules|\.venv|evals)/'
+exclude = '(^|/)(dist|\.venv|evals)/'

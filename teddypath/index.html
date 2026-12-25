@@ -319,5 +319,9 @@ async function sync(action, id) {
 }
 initialize().catch(error => { message.textContent = error.message })
 setInterval(refresh, 1000)
+setInterval(() => api('/alive').catch(() => {}), 30000)
+window.addEventListener('pagehide', () => {
+  api('/close', {method:'POST', keepalive:true}).catch(() => {})
+})
 </script>
 </html>

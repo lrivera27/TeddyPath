@@ -1,16 +1,25 @@
 # TeddyPath
 
-Create standalone Claude skills with a local editor. On Windows, double-click
-start.cmd. Otherwise use a current Node.js release (minimum 18.15), run `npm ci` and `npm start`,
-then open the private link printed in the terminal. Keep that link to yourself.
-Close the launcher to end the session.
+Create standalone skills in a local desktop window. TeddyPath uses only
+Python 3.11+ with its standard Tk folder dialog and a browser already on
+the computer. The editor, build, tests and demo work offline.
 
-The Windows launcher uses Node from PATH or beside start.cmd. First launch
-uses npm ci if node_modules is missing, so it needs npm and package access.
+## Open the app
+
+On Windows, double-click **TeddyPath.pyzw**. If Windows asks which app
+to use, choose the installed windowed Python interpreter (`pythonw.exe`).
+From this checkout, double-click **start.cmd** or **TeddyPath.pyw**.
+
+TeddyPath opens an Edge or Chrome app window on Windows. If neither is
+found, it asks the system browser to open the local page. Closing the
+window ends the local session after a short delay. No background service
+or account is required.
+
+## Create a skill
 
 1. Select your skills directory in the folder dialog. TeddyPath uses the
    selected folder directly. Cancel to leave it unset or use **Change folder**
-   to switch later. On Linux the dialog requires Zenity.
+   to switch later.
 2. Create a skill, give it a unique name and describe when to use it.
    For Python steps, describe what the agent should write and run.
 3. **Preview** updates the local draft in skill.json without installing it.
@@ -21,6 +30,7 @@ uses npm ci if node_modules is missing, so it needs npm and package access.
 
 The library lists TeddyPath drafts and skills only. Copies with the generated
 SKILL.md instructions and first step intact open read-only. Save refuses to replace unrelated folders or externally edited files.
+
 ## Using TeddyPath with others
 
 Each person launches their own copy of the editor under their own OS account.
@@ -43,12 +53,23 @@ into your profile's TeddyPath folder before starting, only if no library
 already exists there. A shared checkout's old library is never imported
 automatically.
 
-Run `npm test` to test installation, preview and conflict handling in temporary folders.
+## Build and test offline
+
+From the checkout run:
+
+```text
+python -I -S -B tests/test_app.py
+python -I -S -B build.py
+```
+
+Copy just `dist/TeddyPath.pyzw` to another computer with the prerequisites
+above. The archive includes the editor and its local UI. It excludes personal
+settings, drafts, tests and examples. To print a private local link for manual
+testing, use `python -I -S -B TeddyPath.pyw --no-browser`.
 
 ## Try the standalone runner prototype
 
-With Python 3.11+ on PATH as `python`, run `node examples/demo/demo.js` and
-open the printed local address. Try the missing file, use the sample, then finish.
+Run `python -I -S -B TeddyPath.pyw --demo` from the checkout. Try the missing file, use the sample, then finish.
 This single-user demo plays the agent role through buttons and a sample reply.
 The input check, counting script and result check actually run.
 
@@ -67,9 +88,3 @@ python examples/duplicate-check/runner.py next "RUN_DIR"
 
 Only run scripts from trusted skills. This example explores a TOML format.
 The editor still saves the existing Markdown format.
-
-## Python development
-
-Install mypy in a development environment with `python -m pip install mypy==2.5.0`.
-Run `python -m mypy` at the repository root after Python changes.
-The standalone skill needs only Python 3.11+ and the standard library.

@@ -32,6 +32,17 @@ details{margin:12px 0}summary{cursor:pointer;font-weight:600}
 <section id="console"><small>Runner output</small><pre id="log" aria-live="polite">Starting…</pre><nav></nav></section>
 <details><summary>Run history</summary><pre id="history"></pre></details>
 <script>
+const token = location.hash.slice(1) || sessionStorage.getItem('session')
+if (location.hash) {
+  sessionStorage.setItem('session', token)
+  history.replaceState(null, '', location.pathname)
+}
+async function api(path, options = {}) {
+  const headers = {...options.headers, Authorization: 'Bearer ' + token}
+  const response = await fetch(path, {...options, headers})
+  if (response.status === 401) throw Error('Open the private link from your TeddyPath launcher.')
+  return response
+}
 const get = id => document.getElementById(id)
 const nav = document.querySelector('nav')
 function button(label, action, primary=false) {
@@ -44,7 +55,7 @@ function button(label, action, primary=false) {
 async function run(action) {
   nav.replaceChildren()
   try {
-    const response = await fetch('/' + action,{method:'POST'})
+    const response = await api('/' + action,{method:'POST'})
     const {stage,output,blocked,result,error} = await response.json()
     if (error) throw Error(error)
     if (action === 'start') {
@@ -73,7 +84,11 @@ async function run(action) {
     button('Retry','start')
   }
 }
-fetch('/sample').then(r => r.text()).then(text => get('csv').textContent = text)
+api('/sample').then(r => r.json()).then(text => get('csv').textContent = text)
 run('start')
+setInterval(() => api('/alive').catch(() => {}), 30000)
+window.addEventListener('pagehide', () => {
+  api('/close', {method:'POST', keepalive:true}).catch(() => {})
+})
 </script>
 </html>

@@ -41,9 +41,9 @@ STEPS: Final[list[ModelStep | PythonStep]] = tomllib.loads((ROOT / "skill.toml")
 
 def script(path: str, state: RunState) -> str:
     process = subprocess.run(
-        [sys.executable, "-I", str(ROOT / path)],
+        [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(ROOT / path)],
         input=json.dumps(state), capture_output=True, text=True, encoding="utf-8",
-        timeout=30
+        timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     if process.returncode:
         raise ValueError(process.stderr.strip() or "Script failed")
@@ -89,14 +89,16 @@ def advance(directory: Path, csv: str | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("start")
+    start = commands.add_parser("start")
+    start.add_argument("--directory", type=Path)
     follow = commands.add_parser("next")
     follow.add_argument("directory", type=Path)
     follow.add_argument("csv", nargs="?")
     args = parser.parse_args()
     if args.action == "start":
-        directory = Path(tempfile.mkdtemp(prefix="duplicate-check-"))
-        (directory / "state.json").write_text('{"index": 0}', encoding="utf-8")
+        directory: Path = args.directory or Path(tempfile.mkdtemp(prefix="duplicate-check-"))
+        with (directory / "state.json").open("x", encoding="utf-8") as initial:
+            initial.write('{"index": 0}')
         print(directory)
         show({"index": 0})
     else:
