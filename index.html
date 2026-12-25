@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeddyPath</title>
+<style>
+body{font:16px/1.5 system-ui;background:#faf8f4;color:#302d29;max-width:640px;margin:6vh auto;padding:0 20px}
+header,footer,section{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+button,textarea{font:inherit;border:1px solid #d6d1c9;border-radius:8px;background:white;padding:8px 14px;color:inherit}
+button{cursor:pointer}button:hover{border-color:#267058}button:disabled{opacity:.45;cursor:default}
+.primary{background:#22644f;color:white}
+section,article{padding:16px;background:white;border:1px solid #dedbd3;border-radius:12px}
+section+section,footer{margin-top:16px}
+section b{margin-right:auto}textarea{width:100%;resize:vertical}article{white-space:pre-wrap;overflow-wrap:anywhere}
+small{color:#53635d}#message{color:#973f21}code{overflow-wrap:anywhere}
+</style>
+<header><h1>TeddyPath</h1><small id="mode"></small></header>
+<main></main>
+<footer></footer>
+<p id="message" role="status"></p>
+<details><summary>Connect an agent</summary>
+<p>Keep the server running. Open the TeddyPath folder as a trusted Codex project in a new session. Its project configuration connects to</p>
+<code>http://127.0.0.1:47831/mcp</code>
+<p>In a new Codex session, try “Use TeddyPath to inspect my draft and add a final review step.” Save your edits first.</p>
+</details>
+<script>
+const main = document.querySelector('main')
+const footer = document.querySelector('footer')
+const message = document.querySelector('#message')
+let state, dirty = false, busy = false
+function button(parent, label, action, primary = false) {
+  const b = document.createElement('button')
+  b.textContent = label
+  b.onclick = action
+  if (primary) b.className = 'primary'
+  parent.append(b)
+  return b
+}
+function render() {
+  main.replaceChildren()
+  footer.replaceChildren()
+  const {steps, mode} = state
+  document.querySelector('#mode').textContent = mode === 'edit' ? 'Skill designer' : 'Model view'
+  if (mode !== 'edit') {
+    const card = document.createElement('article')
+    card.textContent = mode === 'done' ? 'Skill complete' : 'Step ' + state.step + '\n\n' + state.instruction
+    main.append(card)
+    button(footer, 'Back to editor', () => sync('edit'))
+    if (mode === 'run') button(footer, 'Complete step', () => sync('complete'), true)
+    return
+  }
+  steps.forEach((text, i) => {
+    const row = document.createElement('section')
+    const label = document.createElement('b')
+    label.textContent = 'Step ' + (i + 1)
+    row.append(label)
+    button(row, 'Move up', () => {
+      steps.splice(i - 1, 0, ...steps.splice(i, 1))
+      dirty = true
+      render()
+    }).disabled = !i
+    button(row, 'Remove', () => {
+      steps.splice(i, 1)
+      dirty = true
+      render()
+    }).disabled = steps.length === 1
+    const field = document.createElement('textarea')
+    field.rows = 3
+    field.setAttribute('aria-label', label.textContent)
+    field.value = text
+    field.oninput = () => { steps[i] = field.value; dirty = true }
+    row.append(field)
+    main.append(row)
+  })
+  button(footer, '+ Add step', () => {
+    steps.push('')
+    dirty = true
+    render()
+    main.lastChild.lastChild.focus()
+  }).disabled = steps.length >= 50
+  button(footer, 'Save', () => sync('save'))
+  button(footer, 'Save & run', () => sync('start'), true)
+}
+async function sync(action) {
+  if (busy && !action) return
+  if (action) busy = true
+  async function send(name, data) {
+    const response = await fetch('/skill/' + name, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+    })
+    const result = await response.json()
+    if (!response.ok) throw Error(result.error)
+    return result
+  }
+  try {
+    let next
+    if (!action) {
+      next = await (await fetch('/skill')).json()
+      if (busy || next.revision === state?.revision) return
+      if (dirty) throw Error('Another editor changed the skill. Copy your edits before reloading.')
+    } else {
+      document.body.inert = true
+      next = state
+      if (state.mode === 'edit') {
+        if (state.steps.some(s => !s.trim() || s.trim().length > 4000)) throw Error('Each step needs 1–4000 characters.')
+        next = await send('save', state)
+      }
+      if (action !== 'save') next = await send(action, {revision: next.revision})
+    }
+    state = next
+    dirty = false
+    message.textContent = action === 'save' ? 'Saved locally.' : ''
+    render()
+  } catch (error) {
+    message.textContent = error.message
+  } finally {
+    if (action) {
+      document.body.inert = false
+      busy = false
+    }
+  }
+}
+sync()
+setInterval(() => sync(), 1000)
+</script>
+</html>
