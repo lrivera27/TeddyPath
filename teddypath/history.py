@@ -80,6 +80,7 @@ def read_draft(data: dict[str, object]) -> Draft:
 
 def snapshot(skill: Draft) -> Draft:
     result: Draft = {"name": skill["name"], "description": skill["description"], "steps": skill["steps"],
+                     "model_invocable": skill["model_invocable"],
                      "snap": skill.get("snap", False), "lines": skill.get("lines", "curved")}
     if "layout" in skill:
         result["layout"] = skill["layout"]

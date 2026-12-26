@@ -34,6 +34,7 @@ Step = str | Fields
 class Definition(TypedDict):
     name: str
     description: str
+    model_invocable: bool
     steps: list[Step]
 
 
@@ -148,11 +149,14 @@ def definition(data: dict[str, object]) -> Definition:
     description = data.get("description", "")
     if not isinstance(description, str) or len(description) > 1024:
         raise Problem("Use up to 1,024 characters in the description.", "description")
+    model_invocable = data.get("model_invocable", True)
+    if not isinstance(model_invocable, bool):
+        raise Problem("Choose who can start the skill.", "model_invocable")
     entries = data.get("steps")
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_STEPS:
         raise Problem(f"Provide 1–{MAX_STEPS} steps.", "steps")
     steps = [_step(entry, number) for number, entry in enumerate(entries, 1)]
-    return {"name": name, "description": description.strip(), "steps": steps}
+    return {"name": name, "description": description.strip(), "model_invocable": model_invocable, "steps": steps}
 
 
 def fields_for(step: Step) -> Fields:

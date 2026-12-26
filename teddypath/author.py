@@ -27,6 +27,8 @@ def _arguments(argv: list[str], prog: str) -> argparse.Namespace:
     append = commands.add_parser("append", help="Add steps to an editable skill by name.")
     for command in (create, append):
         command.add_argument("name")
+        command.add_argument("--model-invocable", action=argparse.BooleanOptionalAction,
+                             help="Allow automatic selection. Use --no-model-invocable for explicit requests only.")
         steps = command.add_mutually_exclusive_group(required=True)
         steps.add_argument("--step", action="append", help="Model instruction. Repeat for multiple steps.")
         steps.add_argument("--script", type=Path, help="Bundle a Python file to run automatically.")
@@ -86,6 +88,9 @@ def _editable(library: Library, project: str, name: str) -> Skill:
 def _save(library: Library, project: str, args: argparse.Namespace) -> dict[str, object]:
     additions = _steps(args)
     data: dict[str, object] = {"project": project, "steps": additions, "preview": args.draft}
+    model_invocable: bool | None = args.model_invocable
+    if model_invocable is not None:
+        data["model_invocable"] = model_invocable
     if args.command == "create":
         data.update(name=args.name, description=args.description)
         return library.change("create", data)

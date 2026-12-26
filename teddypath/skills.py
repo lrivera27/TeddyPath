@@ -33,6 +33,7 @@ SINGLE_INTRO: Final = "Complete this step. Stop on missing input or failure."
 SCRIPT_INTRO: Final = "Use Python 3.11+ and return the result."
 RUN_INTRO: Final = "Use the bundled runner from this skill folder (Python 3.11+)."
 RUNNER: Final = "scripts/run.py"
+MANUAL_INVOCATION: Final = "disable-model-invocation: true"
 MAX_ENTRY_BYTES: Final = 8192
 
 
@@ -144,7 +145,10 @@ def legacy_manifest(skill: Definition) -> dict[str, str]:
 
 def _entry(skill: Definition, slug: str, guide: str) -> bytes:
     purpose = skill["description"] or f"Use when the user asks for the {slug} skill."
-    entry = "\n".join(["---", "name: " + _quote(slug), "description: " + _quote(purpose), "---", "", guide, ""])
+    header = ["---", "name: " + _quote(slug), "description: " + _quote(purpose)]
+    if not skill["model_invocable"]:
+        header.append(MANUAL_INVOCATION)
+    entry = "\n".join([*header, "---", "", guide, ""])
     return entry.encode("utf-8")
 
 
@@ -163,6 +167,8 @@ def build(skill: Definition) -> Plan:
         bundle["REFINE.md"] = _refinement(skill, steps)
         guide += "\nFor refinement only, read [REFINE.md](REFINE.md). If a script is missing, request refinement."
     bundle["skill.toml"] = _toml(slug, steps, inputs, bundle)
+    if not skill["model_invocable"]:
+        bundle["agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
     bundle[RUNNER] = files("teddypath").joinpath("runner.py").read_bytes().replace(b"\r\n", b"\n")
     contents = {"SKILL.md": _entry(skill, slug, guide), **bundle}
     if len(contents["SKILL.md"]) > MAX_ENTRY_BYTES:
@@ -181,12 +187,12 @@ def _regular(file: Path) -> bool:
 
 
 def _recognize(folder: Path, text: str) -> bool:
-    lines = text.rstrip().split("\n", 5)
-    if len(lines) != 6 or lines[0] != "---" or lines[3:5] != ["---", ""]:
+    header, delimiter, guide = text.rstrip().partition("\n---\n\n")
+    lines = header.split("\n")
+    if not delimiter or len(lines) < 3 or lines[0] != "---" or lines[3:] not in ([], [MANUAL_INVOCATION]):
         return False
     if not lines[1].startswith('name: "') or not lines[2].startswith('description: "'):
         return False
-    guide = lines[5]
     if guide.startswith(SINGLE_INTRO + "\n\n"):
         return bool(guide[len(SINGLE_INTRO):].strip())
     if guide == INSTRUCTIONS:

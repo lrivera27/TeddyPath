@@ -1,4 +1,4 @@
-// A generated skill has top-level documents and one scripts directory.
+// Generated files live at the root or one folder below it.
 {
   const dialog = id('files-dialog')
   const tree = id('file-tree')
@@ -6,7 +6,8 @@
   const reader = id('file-text')
   const narrow = matchMedia('(max-width:700px)')
   const tokens = /#[^\n]*|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[\p{L}_][\p{L}\p{N}_]*|\b\d+(?:\.\d+)?\b|\s+|./gu
-  let plan, current, visible, folded
+  let plan, current, visible
+  const folded = new Set()
 
   function role(word, before, after) {
     if (word.startsWith('#')) return 'comment'
@@ -59,7 +60,7 @@
     id('file-path').replaceChildren(el('span', '', path.slice(0, split)), path.slice(split))
     const lines = plan.contents[path].split(/\r\n?|\n/)
     if (lines.at(-1) === '') lines.pop()
-    const language = path.endsWith('.py') ? 'Python' : path.endsWith('.toml') ? 'TOML' : 'Markdown'
+    const language = {py:'Python', toml:'TOML', yaml:'YAML', md:'Markdown'}[path.split('.').pop()]
     id('file-info').textContent = [language, lines.length + (lines.length === 1 ? ' line' : ' lines'), 'Read only'].join('  ·  ')
     const content = el('div', 'file-lines')
     content.replaceChildren(...lines.map(sourceLine))
@@ -84,27 +85,38 @@
     const query = filter.value.trim().toLowerCase()
     const matches = plan.files.filter(path => path.toLowerCase().includes(query))
     const docs = matches.filter(path => !path.includes('/'))
-    const scripts = matches.filter(path => path.includes('/'))
+    const folders = new Map()
+    for (const path of matches) {
+      if (!path.includes('/')) continue
+      const name = path.split('/')[0]
+      if (!folders.has(name)) folders.set(name, [])
+      folders.get(name).push(path)
+    }
     id('file-count').textContent = matches.length
     tree.replaceChildren(...docs.map(item))
-    if (scripts.length) {
+    visible = [...docs]
+    for (const [name, files] of folders) {
+      const closed = folded.has(name)
       const folder = el('button', 'file-folder')
-      folder.append(icon(folded ? 'right' : 'down'), icon('folder'), 'scripts', el('span', '', scripts.length))
-      folder.setAttribute('aria-expanded', !folded)
+      folder.dataset.folder = name
+      folder.append(icon(closed ? 'right' : 'down'), icon('folder'), name, el('span', '', files.length))
+      folder.setAttribute('aria-expanded', !closed)
       folder.onclick = () => {
-        folded = !folded
+        if (closed) folded.delete(name)
+        else folded.add(name)
         list()
-        tree.querySelector('.file-folder').focus()
+        tree.querySelector('[data-folder="' + name + '"]').focus()
       }
       tree.append(folder)
-      if (!folded) tree.append(...scripts.map(item))
+      if (closed) continue
+      tree.append(...files.map(item))
+      visible.push(...files)
     }
     if (!matches.length) tree.append(el('p', '', 'No matching files'))
-    visible = folded ? docs : [...docs, ...scripts]
     selection()
   }
 
-  filter.oninput = () => { folded = false; list() }
+  filter.oninput = () => { folded.clear(); list() }
   onClick('file-toggle', () => sidebar(id('file-list').hidden))
   onClick('file-prev', () => show(visible[visible.indexOf(current) - 1]))
   onClick('file-next', () => show(visible[visible.indexOf(current) + 1]))
@@ -135,7 +147,7 @@
   onClick('show-files', () => perform(async () => {
     plan = await send('files', identity())
     filter.value = ''
-    folded = false
+    folded.clear()
     sidebar(!narrow.matches)
     list()
     show('SKILL.md')

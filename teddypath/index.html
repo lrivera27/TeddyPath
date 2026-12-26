@@ -113,6 +113,14 @@
           <textarea id="description" rows="3" maxlength="1024" placeholder="Describe when an agent should use this skill."></textarea>
         </div>
         <div class="field">
+          <label for="model_invocable">Who can start this skill?</label>
+          <select id="model_invocable" aria-describedby="invocation-hint">
+            <option value="auto">You or the model</option>
+            <option value="manual">Only you</option>
+          </select>
+          <p class="hint" id="invocation-hint">Choose “Only you” to require an explicit request by name.</p>
+        </div>
+        <div class="field">
           <label for="lines">Board lines</label>
           <select id="lines"><option value="curved">Curved</option><option value="straight">Straight</option><option value="hidden">Hidden</option></select>
           <p class="hint">Set a default here or customize a line on its starting card.</p>

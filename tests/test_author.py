@@ -63,6 +63,16 @@ class AuthorTests(unittest.TestCase):
         self.assertEqual(len(skill["history"]), 2)
         self.assertIn("Read notes", str(self._run("list")))
 
+    def test_append_preserves_explicit_invocation_unless_overridden(self) -> None:
+        self._run("configure", str(self.folder))
+        self._run("create", "Deploy", "--step", "Review", "--no-model-invocable")
+        policy = self.folder / "deploy/agents/openai.yaml"
+        self.assertTrue(policy.exists())
+        self._run("append", "Deploy", "--step", "Confirm")
+        self.assertTrue(policy.exists())
+        self._run("append", "Deploy", "--step", "Report", "--model-invocable")
+        self.assertFalse(policy.exists())
+
     def test_portable_draft_and_structured_append(self) -> None:
         app = self.base / "TeddyPath.pyzw"
         subprocess.run([sys.executable, "-I", "-S", "-B", str(ROOT / "build.py"), str(app)],

@@ -39,6 +39,12 @@ changes. Each successful append adds the steps again, so check the count
 before retrying. Success returns JSON on stdout. A save failure returns
 JSON on stderr and a nonzero exit code.
 
+In Skill details, **Who can start this skill?** defaults to **You or the model**.
+Choose **Only you** to require explicit invocation in Codex or Claude Code.
+Use `--no-model-invocable` with `create` or `append` for the same behavior.
+Appending preserves the current setting unless you pass that flag or
+`--model-invocable`. Save to apply changes to the installed skill.
+
 For structured steps, replace the `--step` arguments with
 `--steps-file steps.json`. The file holds a UTF-8 JSON array in execution
 order. For example, the second step below consumes the first step's output.

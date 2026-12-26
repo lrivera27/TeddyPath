@@ -303,7 +303,8 @@ function serialize(step) {
   return Object.keys(result).length === 1 && step.kind === 'instruction' ? step.text : result
 }
 function definition() {
-  return {name:state.name, description:state.description, steps:state.steps.map(serialize)}
+  return {name:state.name, description:state.description, model_invocable:state.model_invocable,
+          steps:state.steps.map(serialize)}
 }
 const layoutData = () => ({snap:board.snap, lines:board.style,
   layout:state.steps.map(({point, connectors}) => ({...point, ...connectors}))})
@@ -326,6 +327,7 @@ function openSkill(data, index = -1) {
   id('name').readOnly = Boolean(data.installed)
   id('name').title = data.installed ? 'The first save fixes the folder name.' : ''
   id('description').value = data.description
+  id('model_invocable').value = data.model_invocable === false ? 'manual' : 'auto'
   board.load(state.steps, data.layout, data.snap, data.lines)
   selectStep(index)
   saveStatus()
@@ -642,6 +644,10 @@ for (const field of ['name', 'description']) {
     id('name-crumb').textContent = state.name.trim() || 'Untitled skill'
     markChanged()
   }
+}
+id('model_invocable').onchange = e => {
+  state.model_invocable = e.target.value === 'auto'
+  markChanged()
 }
 id('name').onkeydown = e => {
   if (e.key === 'Enter') selectStep(0, true)

@@ -6,6 +6,7 @@ function versionChanges(draft, previous) {
   const changes = []
   if (draft.name !== previous.name) changes.push('Renamed skill')
   if (draft.description !== previous.description) changes.push('Updated description')
+  if (draft.model_invocable !== previous.model_invocable) changes.push('Changed who can start the skill')
   const delta = draft.steps.length - previous.steps.length
   if (delta) changes.push(stepCount(Math.abs(delta)) + (delta > 0 ? ' added' : ' removed'))
   const changed = []
@@ -72,6 +73,7 @@ function previewVersion(version) {
   preview.append(el('div','muted','Version ' + chosen + ' · ' + date), el('h2','',label),
     el('div','revision-changes',version.changes.join(' · ')), el('h3','', draft.name))
   if (draft.description) preview.append(el('p','hint', draft.description))
+  preview.append(el('p','hint', draft.model_invocable ? 'You or the model can start this skill.' : 'Only you can start this skill.'))
   preview.append(el('div','board-info',stepCount(draft.steps.length) + ' · ' +
     (draft.snap ? 'Snap on' : 'Snap off') + ' · ' + draft.lines + ' lines'))
   draft.steps.forEach((raw,i) => preview.append(stepPreview(raw,i,previous)))

@@ -91,7 +91,8 @@ def _legacy_history(skill: Skill) -> list[Commit]:
     history: list[Commit] = []
     old = skill.get("installed")
     if old is not None and _pending(skill):
-        original: Draft = {"name": old["name"], "description": old["description"], "steps": old["steps"]}
+        original: Draft = {"name": old["name"], "description": old["description"], "steps": old["steps"],
+                           "model_invocable": old["model_invocable"]}
         history.append({"saved": "", "label": "Installed version", "draft": snapshot(original)})
     history.append({"saved": "", "label": "Original version", "draft": snapshot(skill)})
     return history
@@ -138,6 +139,7 @@ def _mode(skill: Skill) -> str:
 def _pending(skill: Skill) -> bool:
     previous = skill.get("installed")
     return previous is not None and (skill["steps"] != previous["steps"]
+                                     or skill["model_invocable"] != previous["model_invocable"]
                                      or skill["description"] != previous["description"])
 
 
@@ -148,6 +150,7 @@ def _view(skill: Skill) -> dict[str, object]:
     if index is None:
         old = skill.get("installed")
         result.update(steps=skill["steps"], description=skill["description"], layout=skill.get("layout"),
+                      model_invocable=skill["model_invocable"],
                       snap=skill.get("snap", False), lines=skill.get("lines", "curved"),
                       project=skill["project"], installed=old["slug"] if old else None)
         return result
@@ -225,7 +228,8 @@ class Library:
             index = skill["index"]
             items.append(dict(id=skill["id"], name=skill["name"], count=len(skill["steps"]),
                               mode=_mode(skill), step=None if index is None else index + 1,
-                              description=skill["description"], installed=installed, pending=_pending(skill)))
+                              description=skill["description"], model_invocable=skill["model_invocable"],
+                              installed=installed, pending=_pending(skill)))
         return {"root": str(root), "items": items, "external": sorted(copies)}
 
     def change(self, action: str, data: dict[str, object]) -> dict[str, object]:
@@ -376,5 +380,6 @@ def _prepare(root: Path, skill: Skill, data: dict[str, object]) -> tuple[Abstrac
     if previous and manifest is None:
         manifest = legacy_manifest(previous)
     skill["installed"] = {"name": skill["name"], "description": skill["description"],
+                          "model_invocable": skill["model_invocable"],
                           "steps": skill["steps"], "slug": plan.slug, "manifest": plan.manifest()}
     return installation(root, plan, manifest), root / plan.slug
