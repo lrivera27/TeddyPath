@@ -231,6 +231,8 @@ class Board {
   }
 
   reveal(i) {
+    // Opening the inspector can shrink the board before ResizeObserver fires.
+    if (this.width !== this.viewport.clientWidth) this.resize()
     const point = this.steps[i].point
     const x = this.x + point.x * this.zoom, y = this.y + point.y * this.zoom
     if (x >= 8 && x + CARD.width * this.zoom <= this.width - 8 &&

@@ -464,6 +464,12 @@ function bindings() {
   })
   id('bindings').replaceChildren(...buttons)
   const external = active.filter(name => name && !available.includes(name))
+  const producer = state.steps.findIndex(step => external.includes(step.output.trim()))
+  if (producer >= 0) {
+    id('input-hint').textContent = producer === selected ? 'Use different names for the input and output.' :
+      'Step ' + (producer + 1) + ' produces “' + state.steps[producer].output.trim() + '”. Move this step after it.'
+    return
+  }
   id('input-hint').textContent = external.length ? 'Provided by the user: ' + external.join(', ') :
     available.length ? 'Pick outputs or type comma-separated names.' :
     'Use commas to separate names. New inputs come from the user.'
@@ -519,7 +525,7 @@ id('name').onkeydown = e => {
 for (const field of ['title', 'instruction', 'inputs', 'output', 'script', 'verify']) {
   id(field).oninput = e => {
     current()[field === 'instruction' ? 'text' : field] = e.target.value
-    if (field === 'inputs') bindings()
+    if (field === 'inputs' || field === 'output') bindings()
     markChanged()
   }
 }
