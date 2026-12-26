@@ -154,7 +154,8 @@ class OfflineTests(unittest.TestCase):
             with ZipFile(package) as archive:
                 for name in archive.namelist():
                     self.assertTrue(name == "__main__.py" or name.startswith("teddypath/"))
-                    self.assertIn(Path(name).suffix, (".py", ".js", ".css", ".html"))
+                    if name != "teddypath/icon.png":
+                        self.assertIn(Path(name).suffix, (".py", ".js", ".css", ".html"))
             env = dict(os.environ, LOCALAPPDATA=temp, PATH="")
             with subprocess.Popen([sys.executable, "-I", "-S", "-B", str(package), "--no-browser"],
                                   cwd=root, env=env, stdout=subprocess.PIPE, text=True) as process:
@@ -167,6 +168,7 @@ class OfflineTests(unittest.TestCase):
                     page = client.getresponse().read()
                     self.assertIn(b"Choose folder", page)
                     self.assertIn(b"class Board", page)
+                    self.assertEqual(page.count(b"data:image/png;base64,iVBOR"), 2)
                     self.assertIn(b"function openSkill", page)
                     self.assertNotIn(b"/* app.css */", page)
                     client.request("GET", "/location", headers=headers)

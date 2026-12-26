@@ -11,7 +11,7 @@ def main() -> None:
     with ZipFile(output, "w") as archive:
         archive.write(root / "TeddyPath.pyw", "__main__.py")
         for path in sorted((root / "teddypath").iterdir()):
-            if path.suffix in {".py", ".html", ".css", ".js"}:
+            if path.name == "icon.png" or path.suffix in {".py", ".html", ".css", ".js"}:
                 archive.write(path, path.relative_to(root).as_posix())
     print(output)
 

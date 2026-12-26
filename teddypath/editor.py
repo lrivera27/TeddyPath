@@ -1,3 +1,4 @@
+from base64 import b64encode
 from importlib.resources import files
 from pathlib import Path
 
@@ -20,6 +21,7 @@ class Editor:
     def html(self) -> bytes:
         resources = files("teddypath")
         page = resources.joinpath("index.html").read_bytes()
+        page = page.replace(b"{{icon}}", b64encode(resources.joinpath("icon.png").read_bytes()))
         for asset in ("app.css", "board.js", "app.js"):
             page = page.replace(f"/* {asset} */".encode(), resources.joinpath(asset).read_bytes())
         return page
