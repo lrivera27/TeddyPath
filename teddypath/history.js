@@ -41,7 +41,7 @@ function stepPreview(raw, index, previous) {
   details.append(summary)
   const source = step.kind === 'script' && !step.describe
   const body = source ? step.script : step.kind === 'script' ? step.brief : step.text
-  const info = [step.kind === 'script' && step.describe ? 'Codex description' : kinds[step.kind].label]
+  const info = [step.kind === 'script' && step.describe ? 'Instructions for agent' : kinds[step.kind].label]
   if (step.inputs) info.push('Inputs ' + step.inputs)
   if (step.output) info.push('Output ' + step.output)
   if (raw.passes) info.push('Repeat from ' + raw.loop_from + ' ×' + raw.passes)

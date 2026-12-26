@@ -764,7 +764,7 @@ async function save(action, label = '') {
     if (label) return
     if (action === 'preview') return openSkill(await send('start', identity()))
     if (action !== 'draft' && data.steps.some(s => s.brief))
-      return notify('Ask Codex to implement the scripts in ' + result.destination + '/REFINE.md')
+      return notify('Ask your agent to implement the scripts in ' + result.destination + '/REFINE.md')
     notify(action === 'draft' ? 'Draft saved locally.' :
       (action === 'export' ? 'Copy exported to ' : 'Skill saved to ') + result.destination)
   } catch (error) {

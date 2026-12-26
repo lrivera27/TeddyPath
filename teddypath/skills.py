@@ -159,7 +159,7 @@ def build(skill: Definition) -> Plan:
     kind = "Fixed script" if fixed else "Guided workflow"
     guide = _run_guide(inputs, fixed, exact)
     if any("brief" in step for step in steps):
-        kind = "Codex handoff"
+        kind = "Agent handoff"
         bundle["REFINE.md"] = _refinement(skill, steps)
         guide += "\nFor refinement only, read [REFINE.md](REFINE.md). If a script is missing, request refinement."
     bundle["skill.toml"] = _toml(slug, steps, inputs, bundle)
@@ -259,7 +259,7 @@ def implemented(folder: Path, steps: list[Step], manifest: dict[str, str]) -> tu
         name = f"scripts/step-{i+1}.py"
         file = folder / name
         if not _regular(file) or file.stat().st_size > MAX_SCRIPT_BYTES:
-            raise ValueError(f"Expected {name} up to 64 KiB. Ask Codex to finish REFINE.md first.")
+            raise ValueError(f"Expected {name} up to 64 KiB. Ask your agent to finish REFINE.md first.")
         data = file.read_bytes()
         updated[name] = hashlib.sha256(data).hexdigest()
         del fields["brief"]

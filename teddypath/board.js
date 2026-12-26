@@ -131,7 +131,7 @@ function cardContent(step, index, invalid, steps) {
   const text = (brief ? step.brief : step.text).trim()
   const script = step.kind === 'script' && !brief
   const empty = script ? !step.script.trim() : !text
-  const first = brief ? 'Describe for Codex' : script ? 'step-' + (index + 1) + '.py' : step.kind === 'python' ? 'Describe a task' : 'Write an instruction'
+  const first = brief ? 'Explain to agent' : script ? 'step-' + (index + 1) + '.py' : step.kind === 'python' ? 'Describe a task' : 'Write an instruction'
   const lines = step.script.trim().split('\n').length
   const description = script ? (title ? first + ' · ' : '') + lines + (lines === 1 ? ' line' : ' lines') : text
   if (!title && !script && text) body.classList.add('no-title')
@@ -141,7 +141,7 @@ function cardContent(step, index, invalid, steps) {
 
   const footer = el('span', 'port-info')
   const inputs = inputNames(step)
-  if (brief && !invalid) footer.append(labeled('refine', 'python', 'Codex'))
+  if (brief && !invalid) footer.append(labeled('refine', 'python', 'Agent'))
   if (invalid) footer.append(labeled('warning', 'alert', 'Needs attention'))
   if (!invalid && inputs.length) {
     const port = el('span')
