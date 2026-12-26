@@ -20,3 +20,8 @@ __pycache__/
 [Ee]val.*
 [Ee]val_results/
 [Ee]val-results/
+
+# Local lint tooling
+/lint.py
+/lint_rules/
+/tests/test_lint.py

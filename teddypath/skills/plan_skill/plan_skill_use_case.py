@@ -1,0 +1,62 @@
+from dataclasses import dataclass
+from importlib.resources import files
+
+from ...contracts import Failure, Result, Success
+from ..definition import Definition, Fields, Problem, Step, fields_for, slug_for
+from ..entry import MAX_ENTRY_BYTES, RUNNER, entry
+from .render import refinement, run_guide, workflow_files
+from .validation import validate
+
+
+@dataclass(frozen=True, slots=True)
+class SkillPlan:
+    slug: str
+    files: dict[str, bytes]
+    inputs: list[str]
+    format: str
+
+
+class PlanSkillUseCase:
+    def Execute(self, request: Definition) -> Result[SkillPlan]:
+        # Validate scripts, ordering and data dependencies before generating any files
+        try:
+            slug = slug_for(request["name"])
+            steps = self._normalize(request["steps"])
+            inputs = validate(steps, request["description"])
+        except Problem as error:
+            return Failure.from_error(error)
+
+        # Generate one portable plan for the editor, exports and installation
+        try:
+            plan = self._render(request, slug, steps, inputs)
+        except (OSError, UnicodeError) as error:
+            return Failure.from_error(error)
+
+        if len(plan.files["SKILL.md"]) > MAX_ENTRY_BYTES:
+            return Failure("Shorten the description or use fewer external inputs.")
+
+        return Success(plan)
+
+    def _normalize(self, steps: list[Step]) -> list[Fields]:
+        return [fields_for(step) for step in steps]
+
+    def _render(self, skill: Definition, slug: str, steps: list[Fields], inputs: list[str]) -> SkillPlan:
+        fixed = all("script" in step or "brief" in step for step in steps)
+        exact = "script" in steps[-1] or "brief" in steps[-1]
+        kind = "Fixed script" if fixed else "Guided workflow"
+        guide = run_guide(inputs, fixed, exact)
+        bundle: dict[str, bytes] = {}
+
+        if any("brief" in step for step in steps):
+            kind = "Agent handoff"
+            bundle["REFINE.md"] = refinement(skill, steps)
+            guide += "\nFor refinement only, read [REFINE.md](REFINE.md). If a script is missing, request refinement."
+
+        bundle.update(workflow_files(slug, steps, inputs))
+        if not skill["model_invocable"]:
+            bundle["agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
+
+        bundle[RUNNER] = files("teddypath").joinpath("runner.py").read_bytes().replace(b"\r\n", b"\n")
+        contents = {"SKILL.md": entry(skill, slug, guide), **bundle}
+
+        return SkillPlan(slug, contents, inputs, kind)

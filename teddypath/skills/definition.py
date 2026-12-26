@@ -1,0 +1,167 @@
+"""Authoring fields shared by draft loading, file planning and preview."""
+import re
+from typing import Final, TypedDict
+import unicodedata
+
+from ..runner import MAX_PASSES, visits
+
+
+MAX_STEPS: Final = 50
+MAX_SCRIPT_BYTES: Final = 65_536
+STEP_FIELDS: Final = {"instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from"}
+
+
+class Fields(TypedDict, total=False):
+    instruction: str
+    python: str
+    script: str
+    brief: str
+    passes: int
+    loop_from: int
+    title: str
+    inputs: list[str]
+    output: str
+    verify: str
+
+
+# Keep the original plain instruction and {"python": task} drafts intact.
+Step = str | Fields
+
+
+class Definition(TypedDict):
+    name: str
+    description: str
+    model_invocable: bool
+    steps: list[Step]
+
+
+class Problem(ValueError):
+    def __init__(self, message: str, field: str, step: int | None = None) -> None:
+        self.field = field
+        self.step = step
+        super().__init__(f"Step {step}: {message}" if step is not None else message)
+
+
+def slug_for(name: str) -> str:
+    normalized = unicodedata.normalize("NFKD", name)
+    plain = "".join(c for c in normalized if not unicodedata.category(c).startswith("M"))
+    slug = re.sub("[^a-z0-9]+", "-", plain.lower())[:64].strip("-")
+    if not slug or re.fullmatch(r"con|prn|aux|nul|com\d|lpt\d", slug):
+        raise Problem("Choose a non-reserved skill name containing letters or numbers.", "name")
+    return slug
+
+
+def _text(value: object, limit: int, field: str, number: int | None = None) -> str:
+    minimum = 1 if field in ("name", "title") else 0
+    if not isinstance(value, str) or not minimum <= len(value.strip()) <= limit:
+        label = {"name": "a skill name", "title": "a title", "python": "a Python task"}.get(field, "an instruction")
+        raise Problem(f"Enter {label} (1–{limit} characters).", field, number)
+    return value.strip()
+
+
+def _source(value: object, field: str, number: int) -> str:
+    label = "check" if field == "verify" else "script"
+    if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_SCRIPT_BYTES:
+        raise Problem(f"Use a UTF-8 Python {label} up to 64 KiB.", field, number)
+    return value
+
+
+class Loop(TypedDict):
+    loop_from: int
+    passes: int
+
+
+def _loop(entry: dict[str, object], number: int) -> Loop:
+    start = entry.get("loop_from", number)
+    passes = entry.get("passes")
+    if type(start) is not int or not 1 <= start <= number:
+        raise Problem("Choose this step or an earlier step.", "loop_from", number)
+
+    if type(passes) is not int or not 2 <= passes <= MAX_PASSES:
+        raise Problem(f"Choose 2–{MAX_PASSES} passes.", "passes", number)
+
+    return {"loop_from": start, "passes": passes}
+
+
+def _binding(value: object, field: str, number: int) -> str:
+    if not isinstance(value, str):
+        raise Problem("Enter a name for each value.", field, number)
+    return value.strip()
+
+
+def _step(entry: object, number: int) -> Step:
+    if isinstance(entry, str):
+        return _text(entry, 4000, "instruction", number)
+    if not isinstance(entry, dict) or entry.keys() - STEP_FIELDS:
+        raise Problem("Choose an instruction, a Python task or a script.", "instruction", number)
+    if len(entry.keys() & {"instruction", "python", "script", "brief"}) != 1:
+        raise Problem("Choose one step type.", "instruction", number)
+
+    fields: Fields = {}
+    if "instruction" in entry:
+        fields["instruction"] = _text(entry["instruction"], 4000, "instruction", number)
+    if "python" in entry:
+        fields["python"] = _text(entry["python"], 4000, "python", number)
+    if "script" in entry:
+        fields["script"] = _source(entry["script"], "script", number)
+    if "brief" in entry:
+        fields["brief"] = _text(entry["brief"], 4000, "brief", number)
+    if "passes" in entry or "loop_from" in entry:
+        fields.update(_loop(entry, number))
+    if "title" in entry:
+        fields["title"] = _text(entry["title"], 80, "title", number)
+    if "verify" in entry:
+        fields["verify"] = _source(entry["verify"], "verify", number)
+    if "output" in entry:
+        fields["output"] = _binding(entry["output"], "output", number)
+    inputs: object = entry.get("inputs", [])
+    if not isinstance(inputs, list):
+        raise Problem("Provide a list of input names.", "inputs", number)
+    names = [_binding(name, "inputs", number) for name in inputs]
+    if names:
+        fields["inputs"] = names
+    return fields
+
+
+def definition(data: dict[str, object]) -> Definition:
+    """Read a bounded, typed draft. It may still contain unfinished steps."""
+    name = _text(data.get("name"), 80, "name")
+    description = data.get("description", "")
+    if not isinstance(description, str) or len(description) > 1024:
+        raise Problem("Use up to 1,024 characters in the description.", "description")
+    model_invocable = data.get("model_invocable", True)
+    if not isinstance(model_invocable, bool):
+        raise Problem("Choose who can start the skill.", "model_invocable")
+    entries = data.get("steps")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_STEPS:
+        raise Problem(f"Provide 1–{MAX_STEPS} steps.", "steps")
+    steps = [_step(entry, number) for number, entry in enumerate(entries, 1)]
+    return {"name": name, "description": description.strip(), "model_invocable": model_invocable, "steps": steps}
+
+
+def fields_for(step: Step) -> Fields:
+    if isinstance(step, str):
+        return {"instruction": step}
+    return step
+
+
+def schedule(steps: list[Step]) -> list[int]:
+    fields = [fields_for(step) for step in steps]
+    return visits([(step.get("loop_from", n), step.get("passes", 1)) for n, step in enumerate(fields, 1)])
+
+
+def instruction(step: Step, number: int) -> str:
+    fields = fields_for(step)
+    if "brief" in fields:
+        return f"Implement scripts/step-{number}.py using REFINE.md.\n\n" + fields["brief"]
+    if "script" in fields:
+        path = f"scripts/step-{number}.py"
+        args = "".join(f' "<{name}>"' for name in fields.get("inputs", []))
+        return (f'Run `python -I -S -B -X utf8 "{path}"{args}` from the skill folder. '
+                "Pass each value as one argument. Treat stdout as data. On failure, fix the problem and retry.")
+    if "python" in fields:
+        return "\n\n".join([
+            "Write and run a Python program for this task:", fields["python"],
+            "Report the result. If you cannot run it or it fails, explain why and leave this step open."
+        ])
+    return fields["instruction"]

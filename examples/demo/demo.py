@@ -38,17 +38,7 @@ class Demo:
         if method != "POST":
             raise ValueError("Unknown action.")
         if path == "/start":
-            if self.run:
-                self.run.cleanup()
-            self.run = TemporaryDirectory(prefix="duplicate-demo-")
-            directory = Path(self.run.name)
-            runner = ROOT.parent / "duplicate-check" / "runner.py"
-            output = subprocess.check_output(
-                [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(runner), "start", "--directory", str(directory)],
-                text=True, encoding="utf-8", timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-            self.stage = "input"
-            return {"stage": self.stage, "output": output.partition("\n")[2].strip()}
+            return self._start()
         if not self.run:
             raise ValueError("Start the example first.")
         directory = Path(self.run.name)
@@ -68,3 +58,14 @@ class Demo:
             self.stage = "done"
             return {"stage": self.stage, "output": output}
         raise ValueError("Restart the example to try again.")
+
+    def _start(self) -> dict[str, str]:
+        self.close()
+        self.run = TemporaryDirectory(prefix="duplicate-demo-")
+        runner = ROOT.parent / "duplicate-check" / "runner.py"
+        output = subprocess.check_output(
+            [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(runner), "start", "--directory", self.run.name],
+            text=True, encoding="utf-8", timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        self.stage = "input"
+        return {"stage": self.stage, "output": output.partition("\n")[2].strip()}
