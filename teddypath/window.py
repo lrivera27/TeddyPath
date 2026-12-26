@@ -19,13 +19,28 @@ class Page(Protocol):
     def request(self, method: str, path: str, data: dict[str, object]) -> object: ...
 
 
-def choose_folder() -> str | None:
+def pick_folder(export: bool) -> None:
+    from tkinter import Tk, filedialog
+    title = "Choose a parent folder for the exported copy" if export else "Choose your TeddyPath skills folder"
+    root = Tk()
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+        path = filedialog.askdirectory(parent=root, mustexist=True, title=title)
+        if isinstance(path, str):
+            sys.stdout.buffer.write(path.encode("utf-8"))
+    finally:
+        root.destroy()
+
+
+def choose_folder(export: bool = False) -> str | None:
     # A separate interpreter keeps Tk on its main thread, including on macOS.
     launcher = str(Path(sys.argv[0]).resolve())
-    result = subprocess.run([sys.executable, "-I", "-S", "-B", launcher, "--pick-folder"],
+    mode = "export" if export else "library"
+    result = subprocess.run([sys.executable, "-I", "-S", "-B", launcher, "--pick-folder", mode],
                             capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
-        raise ValueError("The folder picker requires Python's standard Tk support.")
+        raise ValueError("Couldn’t open the folder picker. It needs a desktop and Python’s Tk support.")
     return result.stdout.decode("utf-8") or None
 
 
@@ -85,6 +100,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _data(self, query: str) -> dict[str, object]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length < 0 or length > 1_048_576:
+            raise ValueError("Keep the request below 1 MiB.")
+        if not length:
+            return dict(parse_qsl(query, keep_blank_values=True))
+        self.connection.settimeout(10)
+        body: object = json.loads(self.rfile.read(length))
+        if not isinstance(body, dict):
+            raise ValueError("Expected a JSON object.")
+        return body
+
     def _request(self) -> None:
         app = self.server
         origin = self.headers.get("Origin")
@@ -99,16 +126,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             url = urlsplit(self.path)
-            data: dict[str, object] = dict(parse_qsl(url.query, keep_blank_values=True))
-            length = int(self.headers.get("Content-Length", "0"))
-            if length < 0 or length > 1_048_576:
-                raise ValueError("Invalid request size.")
-            if length:
-                self.connection.settimeout(10)
-                body: object = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError("Expected a JSON object.")
-                data = body
+            data = self._data(url.query)
             with app.lock:
                 result: object = None
                 if url.path not in ("/alive", "/close"):

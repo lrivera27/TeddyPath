@@ -10,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -150,6 +151,10 @@ class OfflineTests(unittest.TestCase):
             package = root / "TeddyPath.pyzw"
             subprocess.run([sys.executable, "-I", "-S", "-B", str(ROOT / "build.py"), str(package)],
                            check=True, cwd=root, stdout=subprocess.DEVNULL)
+            with ZipFile(package) as archive:
+                for name in archive.namelist():
+                    self.assertTrue(name == "__main__.py" or name.startswith("teddypath/"))
+                    self.assertIn(Path(name).suffix, (".py", ".js", ".css", ".html"))
             env = dict(os.environ, LOCALAPPDATA=temp, PATH="")
             with subprocess.Popen([sys.executable, "-I", "-S", "-B", str(package), "--no-browser"],
                                   cwd=root, env=env, stdout=subprocess.PIPE, text=True) as process:
@@ -159,13 +164,33 @@ class OfflineTests(unittest.TestCase):
                     headers = {"Authorization": "Bearer " + url.fragment}
                     client = http.client.HTTPConnection(url.netloc, timeout=5)
                     client.request("GET", "/")
-                    self.assertIn(b"Choose folder", client.getresponse().read())
+                    page = client.getresponse().read()
+                    self.assertIn(b"Choose folder", page)
+                    self.assertIn(b"class Board", page)
+                    self.assertIn(b"function openSkill", page)
+                    self.assertNotIn(b"/* app.css */", page)
                     client.request("GET", "/location", headers=headers)
                     self.assertEqual(json.loads(client.getresponse().read()), {"saved": None})
+                    destination = root / "Skills"
+                    destination.mkdir()
+                    client.request("POST", "/location", json.dumps({"project": f"folder:{destination}"}), headers)
+                    self.assertEqual(client.getresponse().status, 200)
+                    data: dict[str, object] = {"name": "Hello", "steps": [{
+                        "script": "print('hello')",
+                        "verify": "import sys\nif sys.stdin.read() != 'hello': sys.exit('Wrong output')",
+                    }]}
+                    client.request("POST", "/skill/create", json.dumps(data), headers)
+                    self.assertEqual(client.getresponse().status, 200)
                     client.request("POST", "/close", headers=headers)
                     self.assertEqual(client.getresponse().status, 200)
                     client.close()
                     self.assertEqual(process.wait(timeout=8), 0)
+                    script = destination / "hello" / "scripts" / "run.py"
+                    result = subprocess.check_output(
+                        [sys.executable, "-I", "-S", "-B", str(script), "start", "--directory", str(root)],
+                        cwd=root, env=env, encoding="utf-8", timeout=10,
+                    )
+                    self.assertTrue(result.endswith("hello\nDONE\n"))
                 finally:
                     if process.poll() is None:
                         process.terminate()

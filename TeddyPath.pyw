@@ -9,30 +9,21 @@ if not getattr(globals().get("__loader__"), "archive", None):
 
 from teddypath.editor import Editor
 from teddypath.library import profile
-from teddypath.window import Window
+from teddypath.window import Window, pick_folder
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pick-folder", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--pick-folder", nargs="?", const="library", choices=["library", "export"], help=argparse.SUPPRESS)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--demo", action="store_true", help="Run the CSV demo from a source checkout.")
     args = parser.parse_args()
     if args.pick_folder:
-        from tkinter import Tk, filedialog
-        root = Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        try:
-            path = filedialog.askdirectory(parent=root, mustexist=True, title="Choose your TeddyPath skills folder")
-            if isinstance(path, str):
-                sys.stdout.buffer.write(path.encode("utf-8"))
-        finally:
-            root.destroy()
+        pick_folder(args.pick_folder == "export")
         return
+    if args.demo and getattr(globals().get("__loader__"), "archive", None):
+        parser.error("Use the source checkout to run the demo.")
     if args.demo:
-        if getattr(globals().get("__loader__"), "archive", None):
-            parser.error("Use the source checkout to run the demo.")
         from examples.demo.demo import Demo
         demo = Demo()
         window = Window(demo)

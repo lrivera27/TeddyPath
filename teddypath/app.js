@@ -1,0 +1,757 @@
+const id = name => document.getElementById(name)
+const paths = {
+  grid: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+  folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
+  agent: 'M10 3c1.4 7 2 7.6 9 9-7 1.4-7.6 2-9 9-1.4-7-2-7.6-9-9 7-1.4 7.6-2 9-9Z M19 2v6m-3-3h6',
+  script: 'm7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16',
+  python: 'M4 20l-1-1L15 7l2 2L5 21z M12 10l2 2M7 2v6M4 5h6M19 13v6m-3-3h6M19 2v3m-1.5-1.5h3',
+  eye: 'M2 12C7 2 17 2 22 12 17 22 7 22 2 12Z M15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0',
+  save: 'M5 3h11l5 5v11q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM8 3v6h8V3M7 21v-8h10v8',
+  draft: 'M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M10 14l-1 4 4-1 9-10-3-3z',
+  export: 'M12 15V3m-4 4 4-4 4 4M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6',
+  import: 'M12 3v12m-4-4 4 4 4-4M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6',
+  right: 'm9 6 6 6-6 6', down: 'm6 9 6 6 6-6', up:'m6 15 6-6 6 6',
+  back: 'M21 12H4m7-7-7 7 7 7', arrow: 'M3 12h17m-7-7 7 7-7 7',
+  plus: 'M12 4v16M4 12h16', minus: 'M4 12h16', close: 'M5 5l14 14M5 19 19 5',
+  check: 'm5 12 5 5L20 6', ok: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3 6-6',
+  fit: 'M3 9V4h5M16 4h5v5M3 15v5h5m8 0h5v-5M8 9h8v6H8z',
+  expand: 'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6',
+  shield: 'M12 2c2 2 6 3 9 4v5q0 7-9 11-9-4-9-11V6q6-1 9-4ZM8 12l3 3 5-6',
+  cursor: 'm4 3 16 10-7 1 4 7-3.5 1-4-7-4 5Z',
+  hand: 'M7.5 12V5a1.7 1.7 0 0 1 3.4 0v5-7a1.7 1.7 0 0 1 3.4 0v7-5a1.7 1.7 0 0 1 3.4 0v7-4a1.7 1.7 0 0 1 3.4 0v7c0 5-3.5 7-7.5 7-3.7 0-5.3-1.3-7.4-4L2 12c-1.2-2 1-4 2.8-2L7.5 13Z',
+  file: 'M14 2H6a2 2 0 0 0-2 2v16q0 2 2 2h12q2 0 2-2V8ZM14 2v6h6M8 12h8M8 16h6',
+  files: 'M8 2h9l4 4v12H8z M4 6v16h13 M12 9h5m-5 4h5',
+  panel: 'M3 4h18v16H3zM14 4v16', lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
+  trash: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7',
+  arrange: 'M3 3h7v6H3zM14 15h7v6h-7z M10 6h6q2 0 2 2v7M3 15h7v6H3zM10 18h4',
+  incoming: 'M2 12h13m-5-5 5 5-5 5M19 5v14', outgoing: 'M5 5v14M9 12h13m-5-5 5 5-5 5',
+  grip: 'M6 9h.1M12 9h.1M18 9h.1M6 15h.1M12 15h.1M18 15h.1',
+  help: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14M12 17h.01',
+  alert: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 7v6m0 4h.01'
+}
+const kinds = {
+  instruction: {label: 'Instruction', icon: 'agent'},
+  python: {label: 'Python task', icon: 'python'},
+  script: {label: 'Python script', icon: 'script'}
+}
+
+function el(tag, className = '', text = '') {
+  const element = document.createElement(tag)
+  element.className = className
+  element.textContent = text
+  return element
+}
+
+function svg(tag, attrs) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [name,value] of Object.entries(attrs)) element.setAttribute(name, value)
+  return element
+}
+
+function icon(name) {
+  const image = svg('svg', {viewBox:'0 0 24 24',class:'icon','aria-hidden':'true'})
+  image.append(svg('path', {d:paths[name]}))
+  return image
+}
+
+function labeled(className, name, text) {
+  const element = el('span', className, text)
+  element.prepend(icon(name))
+  return element
+}
+
+function kindLabel(kind) {
+  const label = el('span', 'kind ' + kind)
+  label.append(labeled('emblem', kinds[kind].icon, ''), kinds[kind].label)
+  return label
+}
+
+function onClick(name, fn) { id(name).onclick = fn }
+document.querySelectorAll('[data-icon]').forEach(node => node.prepend(icon(node.dataset.icon)))
+document.querySelectorAll('[data-dismiss]').forEach(button => {
+  button.onclick = () => button.closest('dialog').close()
+})
+
+const token = location.hash.slice(1) || sessionStorage.getItem('session')
+if (location.hash) {
+  sessionStorage.setItem('session', token)
+  history.replaceState(null, '', location.pathname)
+}
+let library, project, state, plan
+let busy = false, dirty = false, selected = -1, checking = 0, showErrors = false
+let layoutSave = Promise.resolve(), pendingLayout = 0, messageTimer, validationTimer
+const board = new Board(selectStep, persistLayout)
+
+async function api(path, data, keepalive = false) {
+  const headers = {Authorization:'Bearer ' + token, 'Content-Type':'application/json'}
+  let response
+  try {
+    response = await fetch(path, {method:data ? 'POST' : 'GET', headers, body:JSON.stringify(data), keepalive})
+  } catch {
+    throw Error('Cannot reach the local session. Keep your edits and reopen TeddyPath.')
+  }
+  if (response.status === 401) throw Error('Open the private link from your TeddyPath launcher.')
+  const result = await response.json()
+  if (!response.ok) throw Error(result.error || 'The request could not be completed.')
+  return result
+}
+const send = (action, data) => api('/skill/' + action, data)
+const identity = () => ({id:state.id, revision:state.revision})
+
+function notify(text = '', error = false) {
+  clearTimeout(messageTimer)
+  id('message').hidden = !text
+  id('message').classList.toggle('error', error)
+  id('message').querySelector('span').textContent = text
+  if (text && !error) messageTimer = setTimeout(() => notify(), 4800)
+}
+id('message').querySelector('button').onclick = () => notify()
+
+async function perform(action) {
+  if (busy) return
+  busy = true
+  notify()
+  try {
+    await layoutSave
+    await action()
+  } catch (error) {
+    notify(error.message, true)
+  } finally {
+    busy = false
+  }
+}
+
+function page(name) {
+  document.body.dataset.page = name
+  document.querySelectorAll('main').forEach(panel => { panel.hidden = panel.id !== name })
+  id(name).scrollTop = 0
+  id('name-crumb').textContent = state?.name || 'Untitled skill'
+  id('name-crumb').disabled = name !== 'editor'
+  document.title = (state?.name ? state.name + ' · ' : '') + 'TeddyPath'
+  clearTimeout(validationTimer)
+  ++checking
+}
+
+function pathDialog(heading, message) {
+  const dialog = id('folder-dialog')
+  id('folder-heading').textContent = heading
+  id('folder-message').textContent = message
+  id('folder-path').value = ''
+  dialog.returnValue = ''
+  dialog.showModal()
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'choose' ? id('folder-path').value.trim() : null)
+  })
+}
+
+async function chooseFolder({exportCopy = false, auto = false} = {}) {
+  try {
+    return (await api('/choose-folder', {export:exportCopy})).path
+  } catch (error) {
+    if (auto) {
+      id('setup-note').textContent = error.message + ' You can also enter the folder path.'
+      return null
+    }
+    return pathDialog(exportCopy ? 'Export a copy' : 'Choose folder', error.message)
+  }
+}
+
+function browse(selected, folder) {
+  const params = new URLSearchParams({project:selected})
+  if (folder) params.set('folder', folder)
+  return api('/skills?' + params)
+}
+
+async function switchFolder(path) {
+  if (!path) return
+  const selected = 'folder:' + path
+  const data = await browse(selected)
+  await api('/location', {project:selected})
+  project = selected
+  showLibrary(data)
+}
+
+async function initialize() {
+  const {saved, error} = await api('/location')
+  if (error) id('setup-note').textContent = error
+  if (saved !== null) {
+    try {
+      project = saved
+      return showLibrary(await browse(saved))
+    } catch {
+      id('setup-note').textContent = 'Your previous folder is unavailable. Choose another local folder.'
+    }
+  }
+  await switchFolder(await chooseFolder({auto:true}))
+}
+
+function libraryItem(name, description, status, count, action) {
+  const item = el('button', 'library-item')
+  const top = el('span', 'row split-row')
+  const tag = status === 'Saved' ? 'saved' : status === 'Draft' ? 'draft' : ''
+  top.append(labeled('emblem', count ? 'arrange' : 'lock', ''), el('span', 'tag ' + tag, status))
+  const bottom = el('span', 'path', count ? stepCount(count) : 'SKILL.md')
+  bottom.append(icon('right'))
+  item.append(top, el('strong', '', name), el('p', '', description), bottom)
+  item.onclick = () => perform(action)
+  return item
+}
+
+function showLibrary(data) {
+  library = data
+  state = null
+  dirty = false
+  page('library')
+  const count = data.items.length + data.external.length
+  id('library-path').textContent = id('library-path').title = data.root
+  id('skill-count').textContent = count
+  id('empty').hidden = count > 0
+  id('new').hidden = !count
+  const items = data.items.map(item => {
+    const status = item.mode !== 'edit' ? 'Preview' : item.pending ? 'Draft changes' : item.installed ? 'Saved' : 'Draft'
+    return libraryItem(item.name, item.description || 'Use when asked for ' + item.name + '.', status, item.count,
+      async () => openSkill(await send('inspect', {id:item.id})))
+  })
+  for (const name of data.external) {
+    items.push(libraryItem(name, 'A standalone skill from this folder.', 'Read only', null, async () => {
+      const data = await browse(project, name)
+      state = {name}
+      page('external')
+      id('external-title').textContent = name
+      id('external-text').textContent = data.text
+    }))
+  }
+  id('library-items').replaceChildren(...items)
+}
+
+function home() {
+  if (!library || (dirty && !confirm('Discard unsaved changes and return to My skills?'))) return
+  perform(async () => showLibrary(await browse(project)))
+}
+
+function newSkill() {
+  openSkill({mode:'edit', project, name:'', description:'', steps:['']})
+  id('name').focus()
+}
+onClick('back', home)
+onClick('brand', home)
+onClick('first', newSkill)
+onClick('new', newSkill)
+onClick('choose', () => perform(async () => switchFolder(await chooseFolder())))
+id('change-folder').onclick = id('choose').onclick
+onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('Choose folder', 'Choose the parent folder for your skills.'))))
+
+// Authoring view. A card's position never participates in the serialized step.
+function editable(step) {
+  if (typeof step === 'string') step = {instruction:step}
+  const kind = 'script' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
+  return {kind, title:step.title || '', text:step.instruction || step.python || '',
+          script:step.script || '', verify:step.verify ?? null, inputs:(step.inputs || []).join(', '),
+          output:step.output || ''}
+}
+function inputNames(step) {
+  return step.inputs.trim() ? step.inputs.split(',').map(name => name.trim()) : []
+}
+function serialize(step) {
+  const result = {[step.kind]:step.kind === 'script' ? step.script : step.text}
+  if (step.title.trim()) result.title = step.title.trim()
+  if (step.inputs.trim()) result.inputs = inputNames(step)
+  if (step.output.trim()) result.output = step.output.trim()
+  if (step.verify !== null) result.verify = step.verify
+  return Object.keys(result).length === 1 && step.kind === 'instruction' ? step.text : result
+}
+function definition() {
+  return {name:state.name, description:state.description, steps:state.steps.map(serialize)}
+}
+const positions = () => state.steps.map(({point}) => ({...point}))
+const stepCount = n => n + (n === 1 ? ' step' : ' steps')
+const stepName = (step, i) => step.title.trim() || (step.kind === 'script' ? 'step-' + (i+1) + '.py' : step.text.trim().split('\n')[0] || 'Untitled step')
+const current = () => state.steps[selected]
+
+function openSkill(data, index = -1) {
+  state = data
+  dirty = showErrors = false
+  if (data.mode !== 'edit') return preview()
+  page('editor')
+  state.steps = data.steps.map(editable)
+  plan = null
+  selected = index
+  id('inspector').hidden = false
+  id('name').value = data.name
+  id('name').readOnly = Boolean(data.installed)
+  id('name').title = data.installed ? 'The first save fixes the folder name.' : ''
+  id('description').value = data.description
+  board.load(state.steps, data.layout)
+  selectStep(index)
+  saveStatus()
+  validationStatus()
+  if (data.id) checkPlan()
+}
+
+function saveStatus() {
+  id('save-state').textContent = dirty ? 'Unsaved changes' : pendingLayout ? 'Saving layout…' :
+    state.pending ? 'Draft changes' : state.installed ? 'Saved' : state.id ? 'Draft saved' : 'New skill'
+  id('save-state').classList.toggle('dirty', dirty)
+}
+
+function persistLayout() {
+  if (!state.id || dirty) {
+    dirty = true
+    saveStatus()
+    return
+  }
+  const draft = state, layout = positions()
+  ++pendingLayout
+  saveStatus()
+  layoutSave = layoutSave.then(async () => {
+    if (draft !== state) return
+    const response = await send('layout', {...identity(), layout})
+    draft.revision = response.revision
+  }).catch(error => {
+    dirty = true
+    notify(error.message, true)
+  }).finally(() => {
+    --pendingLayout
+    if (draft === state) saveStatus()
+  })
+}
+
+function markChanged() {
+  dirty = true
+  notify()
+  saveStatus()
+  plan = null
+  checking++
+  if (selected >= 0) board.renderCard(selected)
+  validationStatus()
+  clearTimeout(validationTimer)
+  validationTimer = setTimeout(() => checkPlan(), 340)
+}
+
+function planLabel() {
+  const count = plan.files.length
+  return plan.format + ' · ' + count + (count === 1 ? ' file' : ' files')
+}
+
+function validationStatus() {
+  const invalid = Boolean(plan?.error)
+  const button = id('validation')
+  button.classList.toggle('invalid', invalid && showErrors)
+  button.classList.toggle('pending', !plan || (invalid && !showErrors))
+  const status = invalid ? (showErrors ? 'Fix issue' : 'Needs input') : plan ? 'Plan ready' : 'Check plan'
+  button.replaceChildren(icon(invalid && showErrors ? 'alert' : plan && !invalid ? 'ok' : 'shield'), status)
+  button.title = invalid ? plan.error : plan ? planLabel() : 'Check the plan'
+  const separator = library.root.includes('\\') ? '\\' : '/'
+  const folder = state.installed || plan?.slug
+  const root = library.root.replace(/[\\/]$/, '')
+  id('target').textContent = folder ? root + separator + folder : library.root
+  board.highlight(selected, invalid && showErrors ? plan.step - 1 : -1)
+  displayProblem()
+}
+
+function displayProblem() {
+  const problem = id('problem')
+  const step = plan?.step ? plan.step - 1 : -1
+  problem.hidden = !plan?.error || !showErrors || step !== selected
+  document.querySelectorAll('[aria-invalid]').forEach(element => element.removeAttribute('aria-invalid'))
+  if (problem.hidden) return
+  problem.textContent = plan.error
+  const field = id(plan.field === 'python' ? 'instruction' : plan.field)
+  if (field) field.setAttribute('aria-invalid', 'true')
+}
+
+async function checkPlan(explicit = false) {
+  clearTimeout(validationTimer)
+  const request = ++checking
+  try {
+    const result = await api('/plan', definition())
+    if (request !== checking) return false
+    plan = result
+    if (explicit || (plan.error && ['verify','script','inputs','output'].includes(plan.field))) showErrors = true
+    validationStatus()
+    if (!plan.error) return true
+    if (explicit) {
+      selectStep(plan.step ? plan.step - 1 : -1)
+      id(plan.field === 'python' ? 'instruction' : plan.field)?.focus()
+    }
+  } catch (error) {
+    if (request === checking) notify(error.message, true)
+  }
+  return false
+}
+
+onClick('validation', () => perform(async () => {
+  if (!await checkPlan(true)) return
+  const inputs = plan.inputs.length ? ' · Inputs: ' + plan.inputs.join(', ') : ''
+  notify(planLabel() + inputs + '. Preview to inspect the files.')
+}))
+
+function orderList() {
+  const rows = state.steps.map((step, i) => {
+    const li = el('li')
+    const button = el('button', step.kind)
+    button.append(el('span', 'emblem', String(i+1)), el('span', 'order-title', stepName(step, i)), icon('right'))
+    button.onclick = () => selectStep(i, true)
+    li.append(button)
+    return li
+  })
+  id('order').replaceChildren(...rows)
+  id('step-count').textContent = stepCount(rows.length)
+}
+
+function selectStep(index, focus = false) {
+  selected = index
+  const skill = index < 0
+  id('open-inspector').hidden = true
+  id('inspector').hidden = false
+  id('details').hidden = id('step-fields').hidden = id('step-actions').hidden = skill
+  id('skill-fields').hidden = id('destination').hidden = !skill
+  id('add').disabled = state.steps.length >= 50
+  id('panel-heading').textContent = skill ? 'Skill details' : 'Step ' + (index + 1) + ' of ' + state.steps.length
+  document.querySelector('.inspector-body').scrollTop = 0
+  board.highlight(index, showErrors && plan?.step ? plan.step - 1 : -1)
+  displayProblem()
+  if (skill) {
+    orderList()
+    if (focus) id('name').focus()
+    return
+  }
+  const step = current()
+  for (const key of ['title','inputs','output','script','verify']) id(key).value = step[key] ?? ''
+  id('instruction').value = step.text
+  id('earlier').disabled = !index
+  id('later').disabled = index === state.steps.length - 1
+  id('remove').disabled = state.steps.length === 1
+  setTypeView()
+  bindings()
+  board.reveal(index)
+  const script = step.kind === 'script'
+  if (focus || !(script ? step.script : step.text)) id(script ? 'script' : 'instruction').focus()
+}
+
+function setTypeView() {
+  const step = current()
+  document.querySelectorAll('[data-type]').forEach(button => {
+    button.setAttribute('aria-pressed', step.kind === button.dataset.type)
+  })
+  id('text-field').hidden = step.kind === 'script'
+  id('source-field').hidden = step.kind !== 'script'
+  const task = step.kind === 'python'
+  id('instruction-label').textContent = task ? 'Task description' : 'Instruction'
+  id('instruction').placeholder = task ? 'What should the agent write and run?' : 'What should the agent do?'
+  id('task-hint').hidden = !task
+  id('add-check').hidden = step.verify !== null
+  id('check-field').hidden = step.verify === null
+  id('check-hint').textContent = (step.kind === 'script' ? 'Same arguments, script result on stdin.' :
+    'Same arguments. Name an output to pass the agent’s answer on stdin.') + ' Exit nonzero to block the step.'
+}
+
+function bindings() {
+  const active = inputNames(current())
+  const available = state.steps.slice(0, selected).map(s => s.output.trim()).filter(Boolean)
+  const buttons = available.map(name => {
+    const use = el('button')
+    use.append(icon(active.includes(name) ? 'check' : 'plus'), name)
+    use.setAttribute('aria-pressed', active.includes(name))
+    use.title = 'Use the earlier output ' + name
+    use.onclick = () => {
+      const names = active.includes(name) ? active.filter(x => x !== name) : [...active.filter(Boolean), name]
+      id('inputs').value = current().inputs = names.join(', ')
+      bindings()
+      markChanged()
+    }
+    return use
+  })
+  id('bindings').replaceChildren(...buttons)
+  const external = active.filter(name => name && !available.includes(name))
+  id('input-hint').textContent = external.length ? 'Provided by the user: ' + external.join(', ') :
+    available.length ? 'Pick outputs or type comma-separated names.' :
+    'Use commas to separate names. New inputs come from the user.'
+}
+
+function changeStructure(index) {
+  board.structure(index)
+  selectStep(index, true)
+  markChanged()
+}
+
+function reorder(delta) {
+  const next = selected + delta
+  state.steps.splice(next, 0, ...state.steps.splice(selected, 1))
+  changeStructure(next)
+}
+
+onClick('earlier', () => reorder(-1))
+onClick('later', () => reorder(1))
+onClick('remove', () => {
+  if (!confirm('Remove step ' + (selected+1) + ' from this skill?')) return
+  state.steps.splice(selected, 1)
+  changeStructure(Math.min(selected, state.steps.length - 1))
+})
+onClick('add', () => {
+  if (state.steps.length >= 50) return
+  state.steps.push(editable(''))
+  board.tool(false)
+  changeStructure(state.steps.length - 1)
+})
+onClick('details', () => selectStep(-1))
+onClick('name-crumb', () => selectStep(-1, true))
+onClick('open-inspector', () => selectStep(-1))
+onClick('collapse', () => {
+  id('inspector').hidden = true
+  id('open-inspector').hidden = false
+  selected = -1
+  board.highlight(-1, board.invalid)
+  id('viewport').focus()
+})
+onClick('shortcuts', () => id('help-dialog').showModal())
+
+for (const field of ['name', 'description']) {
+  id(field).oninput = e => {
+    state[field] = e.target.value
+    id('name-crumb').textContent = state.name.trim() || 'Untitled skill'
+    markChanged()
+  }
+}
+id('name').onkeydown = e => {
+  if (e.key === 'Enter') selectStep(0, true)
+}
+for (const field of ['title', 'instruction', 'inputs', 'output', 'script', 'verify']) {
+  id(field).oninput = e => {
+    current()[field === 'instruction' ? 'text' : field] = e.target.value
+    if (field === 'inputs') bindings()
+    markChanged()
+  }
+}
+document.querySelectorAll('[data-type]').forEach(button => {
+  button.onclick = () => {
+    if (current().kind === button.dataset.type) return
+    current().kind = button.dataset.type
+    setTypeView()
+    markChanged()
+    id(current().kind === 'script' ? 'script' : 'instruction').focus()
+  }
+})
+onClick('add-check', () => {
+  current().verify = id('verify').value = ''
+  setTypeView()
+  id('verify').focus()
+  markChanged()
+})
+onClick('remove-check', () => {
+  if (current().verify && !confirm('Remove this Python check?')) return
+  current().verify = null
+  setTypeView()
+  markChanged()
+})
+
+function setCode(field, value) {
+  current()[field] = id(field).value = value
+  markChanged()
+}
+
+function editingCode() {
+  return id('code-dialog').open && id('code-text').value !== id('code-text').defaultValue
+}
+id('code-dialog').oncancel = event => {
+  if (editingCode() && !confirm('Discard changes in the code editor?')) event.preventDefault()
+}
+id('code-dialog').onkeydown = event => {
+  if (!event.ctrlKey && !event.metaKey) return
+  const save = event.key.toLowerCase() === 's'
+  if (event.key !== 'Enter' && !save) return
+  event.preventDefault()
+  event.stopPropagation()
+  id('apply-code').click()
+  if (save) id('save').click()
+}
+
+document.querySelectorAll('[data-file]').forEach(button => {
+  button.onclick = () => {
+    const input = id('import-file')
+    input.dataset.field = button.dataset.file
+    input.value = ''
+    input.click()
+  }
+})
+id('import-file').onchange = async e => {
+  const field = e.target.dataset.field, file = e.target.files[0]
+  if (!file) return
+  if (!/\.py$/i.test(file.name) || file.size > 65536) return notify('Choose a Python .py file up to 64 KiB.', true)
+  const step = current()
+  if (step[field] && !confirm('Replace this code with ' + file.name + '?')) return
+  try {
+    const source = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer())
+    if (current() === step) setCode(field, source)
+  } catch {
+    notify('Cannot read this file. Choose a UTF-8 Python file.', true)
+  }
+}
+document.querySelectorAll('[data-expand]').forEach(button => {
+  button.onclick = () => {
+    const field = button.dataset.expand
+    id('code-title').textContent = field === 'script' ? 'Python script' : 'Python check'
+    id('code-text').value = id('code-text').defaultValue = id(field).value
+    id('code-dialog').showModal()
+    id('code-text').focus()
+    onClick('apply-code', () => {
+      setCode(field, id('code-text').value)
+      id('code-dialog').close()
+    })
+  }
+})
+
+function saveMenu(show) {
+  id('save-menu').hidden = !show
+  id('save-options').setAttribute('aria-expanded', show)
+}
+onClick('save-options', () => saveMenu(id('save-menu').hidden))
+document.addEventListener('click', e => { if (!e.target.closest('#save-options')) saveMenu(false) })
+
+async function save(action) {
+  const needsValidation = action !== 'draft' || !state.name.trim()
+  if (needsValidation && (!plan || plan.error) && !await checkPlan(true)) return
+  const data = {...definition(), ...identity(), project, layout:positions()}
+  if (action === 'preview') data.preview = true
+  if (action === 'draft') data.draft = true
+  const focused = document.activeElement
+  id('editor').inert = true
+  try {
+    if (action === 'export') {
+      const path = await chooseFolder({exportCopy:true})
+      if (!path) return
+      data.export = 'folder:' + path
+    }
+    const result = await send(state.id ? 'save' : 'create', data)
+    // Keep the same camera and selection after a save.
+    state.id = result.id
+    state.revision = result.revision
+    state.installed = result.installed
+    state.pending = result.pending
+    id('name-crumb').textContent = id('name').value = state.name = result.name
+    id('description').value = state.description = result.description
+    document.title = state.name + ' · TeddyPath'
+    dirty = false
+    id('name').readOnly = Boolean(result.installed)
+    saveStatus()
+    if (action === 'preview') return openSkill(await send('start', identity()))
+    notify(action === 'draft' ? 'Draft saved locally.' :
+      (action === 'export' ? 'Copy exported to ' : 'Skill saved to ') + result.destination)
+  } catch (error) {
+    if (action === 'save') id('save-state').textContent = 'Save blocked'
+    throw error
+  } finally {
+    id('editor').inert = false
+    if (!id('editor').hidden && id('editor').contains(focused)) focused.focus({preventScroll:true})
+  }
+}
+for (const [button,action] of Object.entries({save:'save',preview:'preview',export:'export','save-draft':'draft'})) {
+  onClick(button, () => perform(() => save(action)))
+}
+
+function preview() {
+  page('preview-page')
+  const done = state.mode === 'done'
+  const kind = state.script ? 'script' : state.task ? 'python' : 'instruction'
+  id('progress-label').textContent = done ? stepCount(state.count) : 'Step ' + state.step + ' of ' + state.count
+  id('progress-track').replaceChildren(...Array.from({length:state.count}, (_, i) =>
+    el('span', done || i < state.step ? 'visited' : '')))
+  id('preview-kind').replaceChildren(done ? labeled('kind script', 'ok', 'Preview complete') : kindLabel(kind))
+  id('preview-name').textContent = done ? 'You reached the end of the skill' :
+    state.title || (state.script ? 'step-' + state.step + '.py' : 'Step ' + state.step)
+  const content = id('preview-value')
+  content.replaceChildren()
+  if (done) content.textContent = 'Your draft is saved locally. Return to the board to edit or save the skill folder.'
+  else {
+    if (state.inputs.length) content.append(el('p', 'hint', 'Inputs: ' + state.inputs.join(', ')))
+    content.append(el(state.script ? 'pre' : 'p', '', state.script || state.instruction))
+    if (state.output) content.append(el('p', 'hint', 'Output: ' + state.output))
+  }
+  const check = id('preview-check')
+  check.replaceChildren()
+  if (state.verify) {
+    const details = el('details')
+    details.append(el('summary', '', 'Python check'), el('pre', '', state.verify))
+    check.append(details)
+  }
+  id('preview-note').textContent = 'Walkthrough only. Scripts and checks do not run here.'
+  id('next').replaceChildren(done ? 'Back to editor' : state.step === state.count ? 'Finish preview' : 'Next step', icon('arrow'))
+  id('next').onclick = done ? returnToEditor : () => perform(async () => openSkill(await send('complete', identity())))
+}
+
+function returnToEditor() {
+  perform(async () => openSkill(await send('edit', identity())))
+}
+onClick('return-editor', returnToEditor)
+onClick('show-files', () => perform(async () => {
+  const plan = await send('files', identity())
+  function showFile(path) {
+    id('file-text').textContent = plan.contents[path]
+    id('file-text').scrollTop = 0
+    for (const item of id('file-tree').children) item.setAttribute('aria-pressed', item.textContent === path)
+  }
+  const items = plan.files.map(path => {
+    const button = el('button', '', path)
+    button.prepend(icon(path.endsWith('.py') ? 'script' : 'file'))
+    button.onclick = () => showFile(path)
+    return button
+  })
+  id('file-tree').replaceChildren(...items)
+  showFile('SKILL.md')
+  id('files-dialog').showModal()
+}))
+
+function releaseSpace() {
+  board.space = false
+  board.tool(board.pan)
+}
+window.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]') || document.body.dataset.page !== 'editor') return
+  if (e.key === 'Escape') {
+    if (!id('save-menu').hidden) return saveMenu(false)
+    if (!id('inspector').hidden) id('collapse').click()
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    id('save').click()
+    return
+  }
+  if (e.altKey || e.ctrlKey || e.metaKey || e.target.matches('input,textarea,select')) return
+  if (e.key === ' ') {
+    if (!e.target.matches('button')) e.preventDefault()
+    board.space = true
+    board.tool(board.pan)
+    return
+  }
+  const control = {'+':'in','=':'in','-':'out','0':'fit','1':'percent',v:'select',h:'hand','?':'shortcuts'}[e.key.toLowerCase()]
+  if (control) id(control).click()
+})
+window.addEventListener('keyup', e => { if (e.key === ' ') releaseSpace() })
+window.addEventListener('blur', releaseSpace)
+
+async function refresh() {
+  if (!library || busy || pendingLayout || (state && !state.id) || document.hidden || document.querySelector('dialog[open]')) return
+  const previous = state, revision = previous?.revision, folder = project
+  try {
+    const data = previous ? await send('inspect', {id:previous.id, since:revision}) : await browse(folder)
+    if (busy || pendingLayout || state !== previous || state?.revision !== revision || folder !== project) return
+    if (!previous) {
+      if (JSON.stringify(data) !== JSON.stringify(library)) showLibrary(data)
+      return
+    }
+    if (data.revision === state.revision) return
+    if (dirty) return notify('This skill changed in another window. Copy your edits before reloading.', true)
+    openSkill(data)
+  } catch (error) { notify(error.message, true) }
+}
+window.addEventListener('beforeunload', e => {
+  if (dirty || pendingLayout || editingCode()) {
+    e.preventDefault()
+    e.returnValue = true
+  }
+})
+window.addEventListener('pagehide', () => api('/close', {}, true).catch(() => {}))
+setInterval(refresh, 3500)
+setInterval(() => api('/alive').catch(() => {}), 30000)
+perform(initialize)

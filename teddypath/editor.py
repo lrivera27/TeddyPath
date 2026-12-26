@@ -1,8 +1,16 @@
 from importlib.resources import files
 from pathlib import Path
 
-from .library import Library
+from .definition import Problem, definition
+from .library import Library, summary
+from .skills import build
 from .window import choose_folder
+
+
+def _folder(value: object) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    raise ValueError("Invalid folder.")
 
 
 class Editor:
@@ -10,7 +18,11 @@ class Editor:
         self.library = Library(directory)
 
     def html(self) -> bytes:
-        return files("teddypath").joinpath("index.html").read_bytes()
+        resources = files("teddypath")
+        page = resources.joinpath("index.html").read_bytes()
+        for asset in ("app.css", "board.js", "app.js"):
+            page = page.replace(f"/* {asset} */".encode(), resources.joinpath(asset).read_bytes())
+        return page
 
     def request(self, method: str, path: str, data: dict[str, object]) -> object:
         if method == "GET" and path == "/location":
@@ -19,15 +31,17 @@ class Editor:
             except (ValueError, OSError):
                 return {"saved": None, "error": "Cannot read config.json. Choose a folder to replace it."}
         if method == "GET" and path == "/skills":
-            folder = data.get("folder")
-            if folder is not None and not isinstance(folder, str):
-                raise ValueError("Invalid folder.")
-            return self.library.browse(data.get("project"), folder)
+            return self.library.browse(data.get("project"), _folder(data.get("folder")))
         if method == "POST" and path == "/location":
             self.library.configure(data.get("project"))
             return {}
         if method == "POST" and path == "/choose-folder":
-            return {"path": choose_folder()}
+            return {"path": choose_folder(data.get("export") is True)}
+        if method == "POST" and path == "/plan":
+            try:
+                return summary(build(definition(data)))
+            except Problem as error:
+                return {"error": str(error), "field": error.field, "step": error.step}
         if method == "POST" and path.startswith("/skill/"):
             return self.library.change(path.removeprefix("/skill/"), data)
         raise ValueError("Unknown action.")

@@ -1,327 +1,241 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TeddyPath</title>
-<style>
-body{font:16px/1.5 system-ui;background:#faf8f4;color:#302d29;max-width:640px;margin:6vh auto;padding:0 20px}
-header,footer,section{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-header,footer{justify-content:space-between}
-button,textarea,input,select{font:inherit;border:1px solid #d6d1c9;border-radius:8px;background:white;padding:8px 14px;color:inherit}
-button{cursor:pointer}button:hover{border-color:#267058}button:disabled{opacity:.45;cursor:default}
-.primary{background:#22644f;color:white}
-section,article{padding:16px;background:white;border:1px solid #dedbd3;border-radius:12px}
-section+section,footer{margin-top:16px}
-section small{flex-basis:100%}section b{margin-right:auto}textarea{width:100%;resize:vertical}article{white-space:pre-wrap;overflow-wrap:anywhere}
-small{color:#53635d}#message{color:#973f21}code{overflow-wrap:anywhere}
-input{box-sizing:border-box;width:100%;margin:6px 0 16px;font-weight:600}
-.skill{display:flex;align-items:center;text-align:left;width:100%;padding:18px;gap:14px;margin-bottom:10px}
-.skill b{flex:1;overflow-wrap:anywhere}
-.skill small{font-size:14px}
-h2{font-size:20px;overflow-wrap:anywhere;margin:16px 0}
-#nav{display:flex;justify-content:space-between;align-items:center;gap:10px}
-#nav button:not(.primary){border:none;background:none;color:#22644f;padding-left:0}
-</style>
-<header><h1>TeddyPath</h1><small id="mode"></small></header>
-<div id="location">
-  <small id="path" style="overflow-wrap:anywhere"></small>
-  <button id="choose" class="primary">Choose folder</button>
-</div>
-<nav id="nav"></nav>
-<main></main>
-<footer></footer>
-<p id="message" role="status"></p>
+<style>/* app.css */</style>
+</head>
+<body data-page="setup">
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="bear" viewBox="0 0 40 40">
+    <g stroke="#402d31" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#efb26c" d="M8.2 15C.4 10.7 6.1.1 13.1 5q1.9 1.3 2.2 3.8a18 18 0 0 1 9.4 0Q25 6.3 26.9 5c7-4.9 12.7 5.7 4.9 10 2.8 3.3 4.6 7.6 3.4 12C32.1 38.7 7.9 38.7 4.8 27c-1.2-4.4.6-8.7 3.4-12Z"/>
+      <path d="M9 9.4q.8-1.4 2.2-.3M28.8 9.1q1.4-1.1 2.2.3" stroke="#a36543"/>
+      <ellipse cx="20" cy="26" rx="8.2" ry="6.7" stroke="none" fill="#fff0d2"/>
+      <path d="M13.4 19.5v1m13.2-1v1" stroke-width="3"/>
+      <path fill="#402d31" d="M18.2 23.5q1.8-.8 3.6 0c.8.6-1.1 2.1-1.8 2.1s-2.6-1.5-1.8-2.1Z"/>
+      <path d="M20 25.6v1.9m-3.3.2q1.6 2.2 3.3-.2 1.7 2.4 3.3.2" stroke-width="1.5"/>
+    </g>
+  </symbol>
+</svg>
+<header class="app-bar">
+  <button id="brand" class="plain" aria-label="TeddyPath home"><svg aria-hidden="true"><use href="#bear"/></svg><span>TeddyPath</span></button>
+  <div id="breadcrumbs" class="row">
+    <button class="plain" id="back" data-icon="grid">My skills</button>
+    <span data-icon="right" aria-hidden="true"></span>
+    <button class="plain" id="name-crumb" title="Show skill details"></button>
+  </div>
+  <div class="grow"></div>
+  <div id="library-location" class="row">
+    <span class="path" data-icon="folder"><span id="library-path"></span></span>
+    <button class="secondary small" id="change-folder">Change folder</button>
+  </div>
+  <div id="editor-actions" class="row">
+    <span id="save-state" role="status"></span>
+    <button class="secondary" data-icon="eye" id="preview">Preview</button>
+    <div class="split">
+      <button class="primary" data-icon="save" id="save" title="Save skill (Ctrl+S)">Save skill</button>
+      <button class="primary square" data-icon="down" id="save-options" aria-label="More save options" aria-expanded="false" aria-controls="save-menu"></button>
+      <div class="popover" id="save-menu" hidden>
+        <button id="save-draft" data-icon="draft">Save draft only</button>
+        <button id="export" data-icon="export">Export a copy…</button>
+      </div>
+    </div>
+  </div>
+  <button class="secondary" data-icon="back" id="return-editor">Back to editor</button>
+</header>
 
-<script>
-const main = document.querySelector('main')
-const footer = document.querySelector('footer')
-const message = document.querySelector('#message')
-const nav = document.querySelector("#nav")
-let library, state, dirty = false, busy = false
-function button(parent, label, action, primary = false) {
-  const b = document.createElement('button')
-  b.textContent = label
-  b.onclick = action
-  if (primary) b.className = 'primary'
-  parent.append(b)
-  return b
-}
-const locationPanel = document.querySelector('#location')
-const token = location.hash.slice(1) || sessionStorage.getItem('session')
-if (location.hash) {
-  sessionStorage.setItem('session', token)
-  history.replaceState(null, '', location.pathname)
-}
-async function api(path, options = {}) {
-  const headers = {...options.headers, Authorization: 'Bearer ' + token}
-  const response = await fetch(path, {...options, headers})
-  if (response.status === 401) throw Error('Open the private link from your TeddyPath launcher.')
-  return response
-}
-let project
-async function initialize() {
-  const {saved, error} = await (await api('/location')).json()
-  if (error) message.textContent = error
-  if (saved !== null) await switchLocation(saved, false)
-  if (!library) await chooseFolder()
-}
-async function browse(selected, folder) {
-  const params = new URLSearchParams({project: selected})
-  if (folder) params.set('folder', folder)
-  const response = await api('/skills?' + params)
-  const result = await response.json()
-  if (!response.ok) throw Error(result.error)
-  return result
-}
-async function switchLocation(selected, remember = true) {
-  busy = true
-  try {
-    const result = await browse(selected)
-    if (remember) {
-      const response = await api('/location', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({project: selected})
-      })
-      if (!response.ok) throw Error((await response.json()).error)
-    }
-    project = selected
-    showLibrary(result)
-  } catch (error) {
-    message.textContent = error.message
-  } finally {
-    busy = false
-  }
-}
-const choose = document.querySelector('#choose')
-choose.onclick = chooseFolder
-async function chooseFolder() {
-  if (choose.disabled) return
-  choose.disabled = true
-  try {
-    const response = await api('/choose-folder', {method:'POST'})
-    const {path, error} = await response.json()
-    if (error) throw Error(error)
-    if (path) await switchLocation('folder:' + path)
-  } catch (error) {
-    message.textContent = error.message
-  } finally {
-    choose.disabled = false
-  }
-}
-async function openExternal(folder) {
-  try {
-    const {text} = await browse(project, folder)
-    state = {mode:'external'}
-    locationPanel.hidden = true
-    nav.replaceChildren()
-    button(nav, '← My skills', () => showLibrary(library))
-    const title = document.createElement('h2')
-    title.textContent = folder + ' · Read only'
-    const content = document.createElement('article')
-    content.textContent = text
-    main.replaceChildren(title, content)
-  } catch (error) {
-    message.textContent = error.message
-  }
-}
-function showLibrary(data) {
-  const {items, root, external} = data
-  locationPanel.hidden = false
-  choose.textContent = 'Change folder'
-  document.querySelector('#path').textContent = root
-  state = null
-  dirty = false
-  library = data
-  message.textContent = ''
-  document.querySelector('#mode').textContent = project ? 'Local skills' : 'Personal skills'
-  main.replaceChildren()
-  footer.replaceChildren()
-  const heading = document.createElement('h2')
-  heading.textContent = 'My skills'
-  nav.replaceChildren(heading)
-  button(nav, '+ New skill', () => {
-    state = { project, name: '', steps: [''], mode: 'edit' }
-    render()
-    main.querySelector('input').focus()
-  }, true)
-  for (const item of items) {
-    const row = button(main, '', () => sync('inspect', item.id))
-    row.className = 'skill'
-    const name = document.createElement('b')
-    name.textContent = item.name
-    const progress = document.createElement('small')
-    const status = { edit: item.pending ? 'Unsaved preview' : item.installed ? 'Installed' : 'Draft', run: 'Step ' + item.step, done: 'Complete' }
-    progress.textContent = item.count + (item.count === 1 ? ' step' : ' steps') + ' · ' + status[item.mode]
-    row.append(name, progress, '›')
-  }
-  for (const folder of external) {
-    const row = button(main, '', () => openExternal(folder))
-    row.className = 'skill'
-    const title = document.createElement('b')
-    title.textContent = folder
-    row.append(title, 'Installed · Read only ›')
-  }
-  if (!items.length && !external.length) main.textContent = 'No TeddyPath skills in this folder yet.'
-}
+<main id="setup" class="paper">
+  <section class="welcome">
+    <div class="illustration" aria-hidden="true"><span data-icon="folder"></span><span data-icon="file"></span><span data-icon="check"></span></div>
+    <h1>Where do you keep your skills?</h1>
+    <p>Choose a local folder for your finished skills. Drafts stay in your personal workspace.</p>
+    <button class="primary" id="choose" data-icon="folder">Choose folder</button>
+    <button class="link" id="enter-path">Enter a path</button>
+    <p class="muted" id="setup-note" role="status"></p>
+  </section>
+</main>
 
-function render() {
-  locationPanel.hidden = true
-  nav.replaceChildren()
-  button(nav, '← My skills', () => {
-    if (dirty && !confirm('Discard unsaved changes?')) return
-    showLibrary(library)
-    refresh()
-  })
-  main.replaceChildren()
-  footer.replaceChildren()
-  const {steps, mode} = state
-  document.querySelector('#mode').textContent = mode === 'edit' ? 'Skill designer' : 'Preview'
-  if (mode !== 'edit') {
-    const title = document.createElement("h2")
-    title.textContent = state.name
-    main.append(title)
-    const card = document.createElement('article')
-    card.textContent = mode === 'done' ? 'Skill complete' : 'Step ' + state.step + '\n\n' + state.instruction
-    main.append(card)
-    button(footer, 'Back to editor', () => sync('edit'))
-    if (mode === 'run') button(footer, 'Complete step', () => sync('complete'), true)
-    return
-  }
-  const name = document.createElement('input')
-  name.readOnly = Boolean(state.installed)
-  name.value = state.name
-  name.maxLength = 80
-  name.placeholder = 'Skill name'
-  name.setAttribute('aria-label', 'Skill name')
-  name.oninput = () => { state.name = name.value; dirty = true }
-  main.append(name)
-  const description = document.createElement('input')
-  description.placeholder = 'When should an agent use this skill? (optional)'
-  description.setAttribute('aria-label', 'Skill description')
-  description.maxLength = 1024
-  description.value = state.description || ''
-  description.oninput = () => { state.description = description.value; dirty = true }
-  main.append(description)
-  steps.forEach((step, i) => {
-    const row = document.createElement('section')
-    const label = document.createElement('b')
-    label.textContent = 'Step ' + (i + 1)
-    const type = document.createElement('select')
-    type.setAttribute('aria-label', label.textContent + ' type')
-    type.add(new Option('Instruction', 'instruction'))
-    type.add(new Option('Python', 'python'))
-    type.value = typeof step === 'string' ? 'instruction' : 'python'
-    row.append(label, type)
-    button(row, 'Move up', () => {
-      steps.splice(i - 1, 0, ...steps.splice(i, 1))
-      dirty = true
-      render()
-    }).disabled = !i
-    button(row, 'Remove', () => {
-      steps.splice(i, 1)
-      dirty = true
-      render()
-    }).disabled = steps.length === 1
-    const field = document.createElement('textarea')
-    field.rows = 3
-    field.setAttribute('aria-label', label.textContent)
-    field.value = typeof step === 'string' ? step : step.python
-    const hint = document.createElement('small')
-    hint.textContent = 'Describe what the program should do. The agent using this skill writes and runs the Python code.'
-    function showType() {
-      hint.hidden = type.value !== 'python'
-      field.placeholder = hint.hidden ? 'Tell the agent what to do' : 'Example: Count the words in each text file in this folder and print a table.'
-    }
-    function updateStep() {
-      steps[i] = type.value === 'python' ? { python: field.value } : field.value
-      dirty = true
-    }
-    type.onchange = () => {
-      updateStep()
-      showType()
-    }
-    field.oninput = updateStep
-    showType()
-    row.append(hint, field)
-    main.append(row)
-  })
-  button(footer, '+ Add step', () => {
-    steps.push('')
-    dirty = true
-    render()
-    main.lastChild.lastChild.focus()
-  }).disabled = steps.length >= 50
+<main id="library" hidden>
+  <section class="shelf">
+    <div class="row split-row"><h1>My skills <span id="skill-count"></span></h1>
+      <button class="primary" id="new" data-icon="plus">New skill</button>
+    </div>
+    <div id="library-items"></div>
+    <section class="welcome" id="empty" hidden>
+      <div class="illustration" aria-hidden="true"><span data-icon="agent"></span><span data-icon="script"></span><span data-icon="check"></span></div>
+      <h2>Start with a single step</h2>
+      <p>Arrange instructions and scripts on a board, then save a skill you can use anywhere.</p>
+      <button class="primary" id="first" data-icon="plus">Create your first skill</button>
+    </section>
+  </section>
+</main>
 
-  button(footer, 'Preview', () => sync('start'))
-  button(footer, 'Save', () => sync('save'), true)
-  const target = document.createElement('small')
-  target.style.overflowWrap = 'anywhere'
-  target.textContent = 'Save to ' + library.root + (state.installed ? '/' + state.installed : '')
-  footer.append(target)
-}
-async function send(action, data) {
-  const response = await api('/skill/' + action, {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-  })
-  const result = await response.json()
-  if (!response.ok) throw Error(result.error)
-  return result
-}
+<main id="editor" hidden>
+  <section class="workspace" aria-label="Workflow board">
+    <div id="viewport" role="group" tabindex="0" aria-label="Skill map. Drag the background to pan, scroll to zoom or press 0 to fit. Arrow keys move the focused card.">
+      <div id="world">
+        <svg id="flow" aria-hidden="true"></svg>
+        <div id="cards"></div>
+      </div>
+    </div>
+    <div class="tools floating row" role="group" aria-label="Board tools">
+      <button class="square" id="select" data-icon="cursor" aria-label="Select and move steps" title="Select and move steps (V)" aria-pressed="true"></button>
+      <button class="square" id="hand" data-icon="hand" aria-label="Pan tool" title="Pan (H or hold Space)" aria-pressed="false"></button>
+      <span class="divider"></span>
+      <button id="add" data-icon="plus" title="Add a step at the end">Add step</button>
+      <button id="arrange" data-icon="arrange" title="Arrange cards in execution order">Arrange</button>
+    </div>
+    <div class="plan-tools row">
+      <button id="validation" aria-live="polite" class="floating"></button>
+      <button class="floating square" id="open-inspector" data-icon="panel" aria-label="Show skill details" title="Show skill details" hidden></button>
+    </div>
+    <div class="zoom floating row" role="group" aria-label="Zoom controls">
+      <button class="square" id="out" data-icon="minus" title="Zoom out (−)" aria-label="Zoom out"></button>
+      <button id="percent" title="Reset to actual size (1)">100%</button>
+      <button class="square" id="in" data-icon="plus" title="Zoom in (+)" aria-label="Zoom in"></button>
+      <span class="divider"></span>
+      <button id="fit" data-icon="fit" title="Fit full map (0)">Fit</button>
+    </div>
+    <div class="board-hint">Drag to move <span>·</span> Scroll to zoom</div>
+    <button class="floating square" id="shortcuts" data-icon="help" title="Board controls (?)" aria-label="Board controls"></button>
+  </section>
 
-async function refresh() {
-  if (!library || busy || (state && !state.id)) return
-  const previous = state
-  try {
-    if (!previous) {
-      const selected = project
-      const items = await browse(selected)
-      if (selected !== project) return
-      if (!state && !busy && JSON.stringify(items) !== JSON.stringify(library)) showLibrary(items)
-      return
-    }
-    const next = await send('inspect', {id: previous.id})
-    if (busy || previous !== state || next.revision === state.revision) return
-    if (dirty) throw Error('Another editor changed the skill. Copy your edits before reloading.')
-    state = next
-    render()
-  } catch (error) {
-    message.textContent = error.message
-  }
-}
+  <aside id="inspector" aria-label="Inspector">
+    <header class="row">
+      <button class="square" data-icon="back" id="details" title="Skill details" aria-label="Show skill details"></button>
+      <h2 class="grow" id="panel-heading">Skill details</h2>
+      <button class="square" data-icon="close" id="collapse" title="Hide inspector" aria-label="Hide inspector"></button>
+    </header>
+    <p id="problem" role="alert" hidden></p>
+    <div class="inspector-body">
+      <section id="skill-fields">
+        <label for="name">Skill name</label>
+        <input id="name" autocomplete="off" maxlength="80" placeholder="e.g. Review a reading list">
+        <div class="field">
+          <label for="description">When to use <span>Optional</span></label>
+          <textarea id="description" rows="3" maxlength="1024" placeholder="Describe when an agent should use this skill."></textarea>
+        </div>
+        <div class="section-title row"><h3>Execution order</h3><span id="step-count"></span></div>
+        <p class="hint">Moving cards changes the layout only.</p>
+        <ol id="order"></ol>
+      </section>
+      <section id="step-fields" hidden>
+        <label for="title">Step name <span>Optional</span></label>
+        <input id="title" autocomplete="off" maxlength="80" placeholder="Give this step a short name">
+        <div class="field">
+          <h3 id="type-label">Step type</h3>
+          <div class="segments" role="group" aria-labelledby="type-label">
+            <button data-type="instruction">Instruction</button>
+            <button data-type="script">Script</button>
+            <button data-type="python">Python task</button>
+          </div>
+        </div>
+        <div class="field" id="text-field">
+          <label for="instruction" id="instruction-label">Instruction</label>
+          <p class="hint" id="task-hint" hidden>The agent writes and runs Python for this task.</p>
+          <textarea id="instruction" maxlength="4000" rows="5" placeholder="What should the agent do?"></textarea>
+        </div>
+        <div id="source-field" class="field" hidden>
+          <div class="row code-bar">
+            <label for="script">Python script</label>
+            <button class="link" data-file="script" data-icon="import">Import .py</button>
+            <button class="square" data-expand="script" data-icon="expand" aria-label="Expand script editor" title="Expand script editor"></button>
+          </div>
+          <textarea class="code" id="script" rows="6" spellcheck="false" autocapitalize="off" placeholder="Paste trusted Python here"></textarea>
+          <p class="hint">Python 3.11, standard library only. Read <code>sys.argv[1:]</code> and print the result to stdout.</p>
+        </div>
+        <div class="section-title row"><h3>Inputs &amp; output</h3><span>Optional</span></div>
+        <label for="inputs">Input names</label>
+        <input id="inputs" autocomplete="off" spellcheck="false" placeholder="e.g. file_path, title">
+        <div id="bindings" class="row"></div>
+        <p class="hint" id="input-hint">Use commas to separate names. New inputs come from the user.</p>
+        <div class="field">
+          <label for="output">Output name</label>
+          <input id="output" autocomplete="off" spellcheck="false" maxlength="48" placeholder="e.g. summary">
+        </div>
+        <button id="add-check" class="secondary" data-icon="shield">Add a Python check</button>
+        <div id="check-field" class="field" hidden>
+          <div class="row code-bar">
+            <label for="verify">Python check</label>
+            <button class="link" data-file="verify" data-icon="import">Import .py</button>
+            <button class="square" data-expand="verify" data-icon="expand" aria-label="Expand check editor" title="Expand check editor"></button>
+          </div>
+          <textarea class="code" id="verify" rows="5" spellcheck="false" autocapitalize="off" placeholder="Paste a check or import a .py file"></textarea>
+          <p class="hint" id="check-hint"></p>
+          <button class="link danger" id="remove-check">Remove check</button>
+        </div>
+      </section>
+    </div>
+    <footer id="destination">
+      <div class="row" data-icon="folder"><b>Save location</b></div>
+      <span id="target" class="path"></span>
+    </footer>
+    <footer id="step-actions" class="row" hidden>
+      <button class="secondary small" data-icon="up" id="earlier" title="Move earlier in the execution order">Earlier</button>
+      <button class="secondary small" data-icon="down" id="later" title="Move later in the execution order">Later</button>
+      <button class="square danger" id="remove" data-icon="trash" aria-label="Remove step" title="Remove step"></button>
+    </footer>
+  </aside>
+</main>
 
-async function sync(action, id) {
-  if (busy) return
-  busy = true
-  document.body.inert = true
-  try {
-    if (action === 'inspect') {
-      state = await send('inspect', {id})
-    } else {
-      if (state.mode === 'edit') {
-        if (!state.name.trim()) throw Error('Enter a skill name.')
-        if (/[<>]/.test(state.description || '')) throw Error('Remove angle brackets from the description.')
-        if (state.steps.some(step => {
-          const text = (typeof step === "string" ? step : step.python).trim()
-          return !text || text.length > 4000
-        })) throw Error('Each step needs 1–4000 characters.')
-        state = await send(state.id ? 'save' : 'create', {...state, preview: action === 'start'})
-      }
-      if (action !== 'save') state = await send(action, {id: state.id, revision: state.revision})
-    }
-    dirty = false
-    message.textContent = action === 'save' ? 'Saved to the selected folder.' : ''
-    render()
-  } catch (error) {
-    message.textContent = error.message
-  } finally {
-    document.body.inert = false
-    busy = false
-  }
-}
-initialize().catch(error => { message.textContent = error.message })
-setInterval(refresh, 1000)
-setInterval(() => api('/alive').catch(() => {}), 30000)
-window.addEventListener('pagehide', () => {
-  api('/close', {method:'POST', keepalive:true}).catch(() => {})
-})
-</script>
+<main id="preview-page" class="paper" hidden>
+  <section class="preview-wrap">
+    <div class="row split-row"><h1>Preview</h1><button class="secondary" id="show-files" data-icon="files">View files</button></div>
+    <div class="row progress"><strong id="progress-label"></strong><div id="progress-track"></div></div>
+    <article class="preview-card">
+      <div id="preview-kind"></div>
+      <h2 id="preview-name"></h2>
+      <div id="preview-value"></div>
+      <div id="preview-check"></div>
+      <footer class="row split-row"><p id="preview-note"></p><button id="next" class="primary"></button></footer>
+    </article>
+  </section>
+</main>
+
+<main id="external" hidden>
+  <article class="preview-wrap">
+    <div class="row split-row"><h1 id="external-title"></h1><span class="tag" data-icon="lock">Read only</span></div>
+    <pre id="external-text"></pre>
+  </article>
+</main>
+
+<dialog id="files-dialog">
+  <header class="row"><h2 class="grow">Skill files</h2><button class="square" data-icon="close" data-dismiss aria-label="Close files"></button></header>
+  <div class="files-body"><div id="file-tree"></div><pre id="file-text" tabindex="0"></pre></div>
+</dialog>
+<dialog id="code-dialog">
+  <header class="row"><h2 id="code-title" class="grow"></h2><button class="square" data-icon="close" data-dismiss aria-label="Close code editor"></button></header>
+  <textarea class="code" id="code-text" aria-label="Python source" spellcheck="false" autocapitalize="off"></textarea>
+  <footer class="row"><p class="hint grow">Only include trusted code. The editor checks syntax without running it.</p><button class="secondary" data-dismiss>Cancel</button><button class="primary" id="apply-code" title="Apply changes (Ctrl+Enter)">Apply</button></footer>
+</dialog>
+<dialog id="folder-dialog">
+  <form method="dialog">
+    <h2 id="folder-heading">Choose folder</h2>
+    <p id="folder-message"></p>
+    <label for="folder-path">Existing local folder</label>
+    <input id="folder-path" autocomplete="off" required>
+    <footer class="row"><button class="secondary" data-dismiss type="button">Cancel</button><button class="primary" value="choose">Use folder</button></footer>
+  </form>
+</dialog>
+<dialog id="help-dialog">
+  <header class="row"><h2 class="grow">Board controls</h2><button class="square" data-icon="close" data-dismiss aria-label="Close help"></button></header>
+  <dl>
+    <dt>Select or pan</dt><dd>V / H</dd>
+    <dt>Pan anywhere</dt><dd>Space + drag</dd>
+    <dt>Zoom at pointer</dt><dd>Scroll or pinch</dd>
+    <dt>Zoom in or out</dt><dd>+ / −</dd>
+    <dt>Fit all steps</dt><dd>0</dd>
+    <dt>Actual size</dt><dd>1</dd>
+    <dt>Move focused card</dt><dd>Arrow keys</dd>
+    <dt>Save skill</dt><dd>Ctrl / ⌘ + S</dd>
+  </dl>
+  <p>Drag a card to position it. Select it and choose Earlier or Later to change execution order.</p>
+</dialog>
+<input id="import-file" type="file" accept=".py" hidden>
+<div id="message" role="status" hidden><span></span><button class="square" data-icon="close" aria-label="Dismiss message"></button></div>
+<script>/* board.js */</script>
+<script>/* app.js */</script>
+</body>
 </html>

@@ -1,90 +1,48 @@
 # TeddyPath
 
-Create standalone skills in a local desktop window. TeddyPath uses only
-Python 3.11+ with its standard Tk folder dialog and a browser already on
-the computer. The editor, build, tests and demo work offline.
+Design standalone skills on a local board. Use Python 3.11+ and an installed
+browser. No package installation or internet connection is needed.
 
-## Open the app
+## Open the editor
 
-On Windows, double-click **TeddyPath.pyzw**. If Windows asks which app
-to use, choose the installed windowed Python interpreter (`pythonw.exe`).
-From this checkout, double-click **start.cmd** or **TeddyPath.pyw**.
+On Windows, double-click `start.cmd`, `TeddyPath.pyw` or the built
+`TeddyPath.pyzw` (open with `pythonw.exe`). On other systems run
+`python -I -S -B TeddyPath.pyw`. Windows uses an Edge or Chrome app
+window when available. Closing the window ends the local session.
+Use `--no-browser` to print a private local link.
 
-TeddyPath opens an Edge or Chrome app window on Windows. If neither is
-found, it asks the system browser to open the local page. Closing the
-window ends the local session after a short delay. No background service
-or account is required.
+Choose an existing skills folder with the Tk dialog or enter a local path.
+Drafts, card positions and the folder preference stay in
+`%LOCALAPPDATA%\TeddyPath` or `~/.local/share/TeddyPath`.
 
-## Create a skill
+## Make a skill
 
-1. Select your skills directory in the folder dialog. TeddyPath uses the
-   selected folder directly. Cancel to leave it unset or use **Change folder**
-   to switch later.
-2. Create a skill, give it a unique name and describe when to use it.
-   For Python steps, describe what the agent should write and run.
-3. **Preview** updates the local draft in skill.json without installing it.
-   **Save** writes SKILL.md and linked Markdown steps directly to the location
-   shown in the editor. The first save fixes the folder name.
-4. Ask Claude Code to use the skill by name. The editor can be closed.
-   Step order is guided by instructions. Python steps require Python access.
+1. Name the skill and select a card. Drag cards to arrange them, drag the
+   background to pan, scroll to zoom and press `0` to fit. Only **Earlier**
+   and **Later** change the order of existing steps.
+2. Write an instruction, describe a **Python task** for the agent or paste
+   or import a trusted Python **Script**. Use the Python 3.11 standard
+   library. Named inputs arrive in order in `sys.argv[1:]`. Print the result,
+   name it and select it as an input on a later card. Use paths for large values.
+3. An optional Python check receives the same arguments and the result on
+   stdin. A nonzero exit keeps the step pending. **Preview** validates
+   the plan and shows the generated files without running authored code.
+4. **Save skill** writes to the selected folder, protecting unrelated files
+   and external edits. Its menu can save an unfinished draft or **Export a
+   copy** to another parent folder without changing the library.
 
-The library lists TeddyPath drafts and skills only. Copies with the generated
-SKILL.md instructions and first step intact open read-only. Save refuses to replace unrelated folders or externally edited files.
+Copy the entire finished folder and follow `SKILL.md` without TeddyPath.
+Short instructions fit in one file. Longer plans use linked references.
+Individual scripts run directly. Consecutive scripts or checks include
+their own Python runner and `skill.toml`. Keep the printed run directory
+for retries and remove it when done. Only run code you trust.
 
-## Using TeddyPath with others
-
-Each person launches their own copy of the editor under their own OS account.
-The editor listens on a local port and generates a new private link per session.
-Drafts (`skill.json`) and preferences (`config.json`) live in `%LOCALAPPDATA%\TeddyPath` on Windows,
-or `~/.local/share/TeddyPath` when LOCALAPPDATA is unset. Accounts that share
-an OS profile also share its drafts.
-
-TeddyPath creates config.json after a successful choice. Missing, invalid or
-unavailable locations reopen setup. No skills directory is created until Save.
-The earlier skill.json.location preference is ignored. Choose your location once
-after upgrading. Existing drafts stay in skill.json.
-
-Share a finished skill by sharing its folder, including references. Anyone
-with access to a shared project can read the skills saved there. Other users
-can run them without TeddyPath and view them read-only in the editor.
-
-If upgrading from the repository-local prototype, copy your own skill.json
-into your profile's TeddyPath folder before starting, only if no library
-already exists there. A shared checkout's old library is never imported
-automatically.
-
-## Build and test offline
-
-From the checkout run:
+## Test and build offline
 
 ```text
-python -I -S -B tests/test_app.py
+python -I -S -B -m unittest discover -v
 python -I -S -B build.py
 ```
 
-Copy just `dist/TeddyPath.pyzw` to another computer with the prerequisites
-above. The archive includes the editor and its local UI. It excludes personal
-settings, drafts, tests and examples. To print a private local link for manual
-testing, use `python -I -S -B TeddyPath.pyw --no-browser`.
-
-## Try the standalone runner prototype
-
-Run `python -I -S -B TeddyPath.pyw --demo` from the checkout. Try the missing file, use the sample, then finish.
-This single-user demo plays the agent role through buttons and a sample reply.
-The input check, counting script and result check actually run.
-
-The example under `examples/duplicate-check` runs independently from the editor.
-To try it directly, start in the repository root and run these commands in order.
-Replace RUN_DIR with the first line printed by start. The first next deliberately
-fails. The next call retries with a six-row sample. Explain the result before
-the final next. The run directory retains the input path and report until removed.
-
-```text
-python examples/duplicate-check/runner.py start
-python examples/duplicate-check/runner.py next "RUN_DIR"
-python examples/duplicate-check/runner.py next "RUN_DIR" examples/demo/orders.csv
-python examples/duplicate-check/runner.py next "RUN_DIR"
-```
-
-Only run scripts from trusted skills. This example explores a TOML format.
-The editor still saves the existing Markdown format.
+Distribute only `dist/TeddyPath.pyzw`. From source, add `--demo` to the
+editor command to try the CSV example with a missing input and a retry.
