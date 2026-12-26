@@ -8,6 +8,7 @@ if not getattr(globals().get("__loader__"), "archive", None):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from teddypath.editor import Editor
+from teddypath.author import run
 from teddypath.library import profile
 from teddypath.updates import UpdateSession
 from teddypath.window import Window, pick_folder
@@ -23,7 +24,10 @@ def _editor_window(offline: bool, restart: bool, resume: bool) -> Window:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["skills"]:
+        raise SystemExit(run(sys.argv[2:], prog=f"python {Path(sys.argv[0]).name} skills"))
     parser = argparse.ArgumentParser()
+    parser.epilog = "Use skills --help for local skill authoring."
     parser.add_argument("--pick-folder", nargs="?", const="library", choices=["library", "export"], help=argparse.SUPPRESS)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--no-update-check", action="store_true", help="Disable update checks for this session.")
