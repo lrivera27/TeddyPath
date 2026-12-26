@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="{{theme}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -22,6 +22,7 @@
   </div>
   <div id="editor-actions" class="row">
     <span id="save-state" role="status"></span>
+    <button id="history" data-icon="history" title="Version history" aria-label="Version history"><span>History</span></button>
     <button class="secondary" data-icon="eye" id="preview">Preview</button>
     <div class="split">
       <button class="primary" data-icon="save" id="save" title="Save skill (Ctrl+S)">Save skill</button>
@@ -33,6 +34,8 @@
     </div>
   </div>
   <button class="secondary" data-icon="back" id="return-editor">Back to editor</button>
+  <button class="plain" id="updates" data-icon="update" aria-haspopup="dialog" title="TeddyPath updates" aria-label="TeddyPath updates"><span>Updates</span></button>
+  <button class="square" id="theme" aria-label="Dark mode" title="Dark mode"></button>
 </header>
 
 <main id="setup" class="paper">
@@ -67,6 +70,7 @@
       <div id="world">
         <svg id="flow" aria-hidden="true"></svg>
         <div id="cards"></div>
+        <svg id="guides" aria-hidden="true"></svg>
       </div>
     </div>
     <div class="tools floating row" role="group" aria-label="Board tools">
@@ -74,6 +78,7 @@
       <button class="square" id="hand" data-icon="hand" aria-label="Pan tool" title="Pan (H or hold Space)" aria-pressed="false"></button>
       <span class="divider"></span>
       <button id="add" data-icon="plus" title="Add a step at the end">Add step</button>
+      <button class="square" id="snap" data-icon="grid" title="Snap to grid and equal spacing (hold Alt to move freely)" aria-label="Snap to grid and equal spacing" aria-pressed="false"></button>
       <button id="arrange" data-icon="arrange" title="Arrange cards in execution order">Arrange</button>
     </div>
     <div class="plan-tools row">
@@ -106,6 +111,11 @@
           <label for="description">When to use <span>Optional</span></label>
           <textarea id="description" rows="3" maxlength="1024" placeholder="Describe when an agent should use this skill."></textarea>
         </div>
+        <div class="field">
+          <label for="lines">Board lines</label>
+          <select id="lines"><option value="curved">Curved</option><option value="straight">Straight</option><option value="hidden">Hidden</option></select>
+          <p class="hint">Set a default here or customize a line on its starting card.</p>
+        </div>
         <div class="section-title row"><h3>Execution order</h3><span id="step-count"></span></div>
         <p class="hint">Moving cards changes the layout only.</p>
         <ol id="order"></ol>
@@ -123,8 +133,20 @@
         </div>
         <div class="field" id="text-field">
           <label for="instruction" id="instruction-label">Instruction</label>
-          <p class="hint" id="task-hint" hidden>The agent writes and runs Python for this task.</p>
+          <p class="hint" id="task-hint" hidden>The agent writes and runs Python each time. For fixed tasks or templates, choose Script.</p>
           <textarea id="instruction" maxlength="4000" rows="5" placeholder="What should the agent do?"></textarea>
+        </div>
+        <div id="script-mode" class="field" hidden>
+          <div class="segments" role="group" aria-label="Script source">
+            <button id="describe">Describe for Codex</button>
+            <button id="write">Python code</button>
+          </div>
+          <div id="brief-field" class="field">
+            <label for="brief">What should the script do?</label>
+            <textarea id="brief" rows="4" maxlength="4000" placeholder="Read the CSV, group orders by customer and print the totals as JSON."></textarea>
+            <p class="hint">Save the skill, then ask Codex to implement the scripts in REFINE.md. Import the finished files here before saving again.</p>
+            <button class="link" id="sync" data-icon="import">Import finished scripts</button>
+          </div>
         </div>
         <div id="source-field" class="field" hidden>
           <div class="row code-bar">
@@ -135,6 +157,28 @@
           <textarea class="code" id="script" rows="6" spellcheck="false" autocapitalize="off" placeholder="Paste trusted Python here"></textarea>
           <p class="hint">Python 3.11, standard library only. Read <code>sys.argv[1:]</code> and print the result to stdout.</p>
         </div>
+        <details class="setting" id="loop-settings">
+          <summary><span data-icon="loop">Loop</span><span id="loop-label">Off</span></summary>
+          <label for="loop_from">Repeat through this step</label>
+          <select id="loop_from"></select>
+          <div id="pass-field" class="field" hidden>
+            <label for="passes">Total passes</label>
+            <input id="passes" type="number" min="2" max="100" value="2">
+            <p class="hint">Run 2–100 times. Later steps receive the last pass’s outputs. Loops cannot overlap.</p>
+          </div>
+        </details>
+        <details class="setting" id="connection">
+          <summary><span data-icon="line">Connections</span><span id="line-label"></span></summary>
+          <div id="to-card">
+            <label for="incoming">Incoming attachment</label><select id="incoming"></select>
+          </div>
+          <div id="from-card">
+            <label for="outgoing">Outgoing attachment</label><select id="outgoing"></select>
+            <label for="line">Line to next step</label>
+            <select id="line"><option value="">Board default</option><option value="curved">Curved</option><option value="straight">Straight</option><option value="hidden">Hidden</option></select>
+          </div>
+          <p class="hint">Hiding a line keeps the execution order.</p>
+        </details>
         <div class="section-title row"><h3>Inputs &amp; output</h3><span>Optional</span></div>
         <label for="inputs">Input names</label>
         <input id="inputs" aria-describedby="input-hint" autocomplete="off" spellcheck="false" placeholder="e.g. file_path, title">
@@ -194,6 +238,46 @@
   <header class="row"><h2 class="grow">Skill files</h2><button class="square" data-icon="close" data-dismiss aria-label="Close files"></button></header>
   <div class="files-body"><div id="file-tree"></div><pre id="file-text" tabindex="0"></pre></div>
 </dialog>
+<dialog id="update-dialog" aria-labelledby="update-heading">
+  <header class="row">
+    <h2 id="update-heading" class="grow">TeddyPath updates</h2>
+    <button id="close-updates" class="square" data-icon="close" data-dismiss aria-label="Close updates"></button>
+  </header>
+  <div id="update-summary">
+    <h3 id="update-state" role="status">Reading app version…</h3>
+    <p id="update-subject" hidden></p>
+    <div class="row"><code id="update-version"></code><span class="muted" id="update-time"></span></div>
+  </div>
+  <label id="automatic-row"><input type="checkbox" id="automatic">Check for updates every 10 minutes</label>
+  <p id="update-help"></p>
+  <p id="update-error" role="alert" hidden></p>
+  <a id="compare-update" target="_blank" rel="noopener noreferrer" hidden>View changes on GitHub ↗</a>
+  <footer class="row">
+    <button id="check-update" class="secondary" data-icon="update">Check now</button>
+    <button id="install-update" class="primary" hidden>Update and restart</button>
+  </footer>
+</dialog>
+<dialog id="history-dialog" aria-labelledby="history-heading">
+  <header class="row">
+    <h2 class="grow" id="history-heading">Version history</h2>
+    <button class="square" data-icon="close" data-dismiss aria-label="Close history"></button>
+  </header>
+  <form id="checkpoint" class="row">
+    <input id="commit-label" aria-label="Checkpoint name" placeholder="Name this version, e.g. Added input checks" maxlength="100" required>
+    <button class="secondary" data-icon="plus">Save checkpoint</button>
+  </form>
+  <div class="history-body">
+    <section class="timeline">
+      <input type="search" id="find-version" aria-label="Search versions" placeholder="Find a version or step…">
+      <div id="versions"></div>
+    </section>
+    <section id="revision-preview" aria-label="Version preview" tabindex="0"></section>
+  </div>
+  <footer class="row">
+    <p class="hint grow" id="history-note" role="status"></p>
+    <button class="primary" id="restore" data-icon="history">Restore as draft</button>
+  </footer>
+</dialog>
 <dialog id="code-dialog">
   <header class="row"><h2 id="code-title" class="grow"></h2><button class="square" data-icon="close" data-dismiss aria-label="Close code editor"></button></header>
   <textarea class="code" id="code-text" aria-label="Python source" spellcheck="false" autocapitalize="off"></textarea>
@@ -218,13 +302,17 @@
     <dt>Fit all steps</dt><dd>0</dd>
     <dt>Actual size</dt><dd>1</dd>
     <dt>Move focused card</dt><dd>Arrow keys</dd>
+    <dt>Ignore snapping</dt><dd>Alt + drag</dd>
     <dt>Save skill</dt><dd>Ctrl / ⌘ + S</dd>
   </dl>
-  <p>Drag a card to position it. Select it and choose Earlier or Later to change execution order.</p>
+  <p>Turn on the grid button and drag a third card beside two others or between them. Matching measurements show equal gaps in a row or column.</p>
+  <p>Select a card and choose Earlier or Later to change execution order.</p>
 </dialog>
 <input id="import-file" type="file" accept=".py" hidden>
 <div id="message" role="status" hidden><span></span><button class="square" data-icon="close" aria-label="Dismiss message"></button></div>
 <script>/* board.js */</script>
 <script>/* app.js */</script>
+<script>/* history.js */</script>
+<script>/* updates.js */</script>
 </body>
 </html>

@@ -192,7 +192,7 @@ class OfflineTests(unittest.TestCase):
                         [sys.executable, "-I", "-S", "-B", str(script), "start", "--directory", str(root)],
                         cwd=root, env=env, encoding="utf-8", timeout=10,
                     )
-                    self.assertTrue(result.endswith("hello\nDONE\n"))
+                    self.assertEqual(result, "hello\n")
                 finally:
                     if process.poll() is None:
                         process.terminate()

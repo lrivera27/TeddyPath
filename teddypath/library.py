@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Final, Iterator, NotRequired, TypedDict
+from typing import Iterator, NotRequired
 from uuid import uuid4
 
-from .definition import Definition, Problem, definition, fields_for, instruction, slug_for
-from .skills import Plan, build, discover, installation, linked
+from .definition import Definition, Problem, definition, fields_for, instruction, schedule, slug_for
+from .history import Commit, Draft, checkpoint, layout, load_history, read_draft, record, settings, snapshot
+from .skills import Plan, implemented, build, discover, installation, legacy_manifest, linked
 
 
 class Installed(Definition):
@@ -16,21 +17,13 @@ class Installed(Definition):
     manifest: NotRequired[dict[str, str]]
 
 
-class Position(TypedDict):
-    x: float
-    y: float
-
-
-class Skill(Definition):
+class Skill(Draft):
     id: str
     revision: str
     index: int | None
     project: str
-    layout: NotRequired[list[Position]]
+    history: list[Commit]
     installed: NotRequired[Installed]
-
-
-CANVAS_LIMIT: Final = 1_000_000
 
 
 def profile() -> Path:
@@ -68,23 +61,6 @@ def _saving(profile: Path) -> Iterator[None]:
         yield
 
 
-def _coordinate(value: object) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not -CANVAS_LIMIT <= value <= CANVAS_LIMIT:
-        raise ValueError("Invalid card position.")
-    return float(value)
-
-
-def _layout(value: object, count: int) -> list[Position]:
-    if not isinstance(value, list) or len(value) != count:
-        raise ValueError("The board must have one position per step.")
-    result: list[Position] = []
-    for point in value:
-        if not isinstance(point, dict):
-            raise ValueError("Invalid card position.")
-        result.append({"x": _coordinate(point.get("x")), "y": _coordinate(point.get("y"))})
-    return result
-
-
 def _installed(saved: object) -> Installed:
     if not isinstance(saved, dict) or not isinstance(saved.get("slug"), str):
         raise ValueError("Invalid installed skill record.")
@@ -101,19 +77,30 @@ def _installed(saved: object) -> Installed:
 def _draft(item: object) -> Skill:
     if not isinstance(item, dict):
         raise ValueError("Invalid draft library.")
-    fields = definition(item)
+    fields = read_draft(item)
     index: object = item.get("index")
-    if index is not None and (type(index) is not int or not 0 <= index <= len(fields["steps"])):
+    if index is not None and (type(index) is not int or not 0 <= index <= len(schedule(fields["steps"]))):
         raise ValueError("Invalid preview position.")
     if not all(isinstance(item.get(key), str) for key in ("id", "revision")):
         raise ValueError("Invalid draft identity.")
     draft: Skill = {**fields, "id": item["id"], "revision": item["revision"],
-                    "index": index, "project": item.get("project", "")}
-    if "layout" in item:
-        draft["layout"] = _layout(item["layout"], len(fields["steps"]))
+                    "index": index, "project": item.get("project", ""),
+                    "history": load_history(item.get("history", []))}
     if item.get("installed"):
         draft["installed"] = _installed(item["installed"])
+    if not draft["history"]:
+        draft["history"] = _legacy_history(draft)
     return draft
+
+
+def _legacy_history(skill: Skill) -> list[Commit]:
+    history: list[Commit] = []
+    old = skill.get("installed")
+    if old is not None and _pending(skill):
+        original: Draft = {"name": old["name"], "description": old["description"], "steps": old["steps"]}
+        history.append({"saved": "", "label": "Installed version", "draft": snapshot(original)})
+    history.append({"saved": "", "label": "Original version", "draft": snapshot(skill)})
+    return history
 
 
 def _load(snapshot: bytes | None) -> list[Skill]:
@@ -151,7 +138,7 @@ def location(value: object) -> tuple[str, Path]:
 def _mode(skill: Skill) -> str:
     if skill["index"] is None:
         return "edit"
-    return "done" if skill["index"] == len(skill["steps"]) else "run"
+    return "done" if skill["index"] == len(schedule(skill["steps"])) else "run"
 
 
 def _pending(skill: Skill) -> bool:
@@ -167,12 +154,17 @@ def _view(skill: Skill) -> dict[str, object]:
     if index is None:
         old = skill.get("installed")
         result.update(steps=skill["steps"], description=skill["description"], layout=skill.get("layout"),
+                      snap=skill.get("snap", False), lines=skill.get("lines", "curved"),
                       project=skill["project"], installed=old["slug"] if old else None)
         return result
-    if index == len(skill["steps"]):
+    order = schedule(skill["steps"])
+    result["count"] = len(order)
+    if index == len(order):
         return result
-    step = fields_for(skill["steps"][index])
-    result.update(step=index + 1, instruction=instruction(step, index + 1), title=step.get("title"),
+    card = order[index]
+    step = fields_for(skill["steps"][card])
+    result.update(step=index + 1, card=card + 1, visit=order[:index+1].count(card), passes=order.count(card),
+                  brief=step.get("brief"), instruction=instruction(step, card + 1), title=step.get("title"),
                   script=step.get("script"), verify=step.get("verify"), inputs=step.get("inputs", []),
                   output=step.get("output"), task="python" in step)
     return result
@@ -185,9 +177,22 @@ def summary(plan: Plan) -> dict[str, object]:
 class Library:
     def __init__(self, directory: Path) -> None:
         self.config = directory / "config.json"
+        self.appearance = directory / "appearance.json"
         self.file = directory / "skill.json"
         self.snapshot = self.file.read_bytes() if self.file.exists() else None
         self.skills = _load(self.snapshot)
+
+    def theme(self) -> str:
+        try:
+            value: object = json.loads(self.appearance.read_bytes())
+        except (OSError, ValueError):
+            return "light"
+        return "dark" if value == "dark" else "light"
+
+    def set_theme(self, theme: object) -> None:
+        if theme not in ("light", "dark"):
+            raise ValueError("Choose light or dark mode.")
+        _write(self.appearance, theme)
 
     def saved_location(self) -> str | None:
         if not self.config.exists():
@@ -239,13 +244,18 @@ class Library:
             return _view(current)
         if current is not None and current["revision"] != data.get("revision"):
             raise ValueError("Skill changed. Reload before saving.")
+        if action == "history" and current is not None:
+            return {"entries": current["history"]}
         if action == "files" and current is not None:
             preview = build(current)
             return {**summary(preview), "contents": {k: v.decode("utf-8") for k, v in preview.files.items()}}
         if current is None and location(data.get("project", selected))[0] != project:
             raise ValueError("The folder has changed. Reload before saving.")
 
-        skill = _transition(current, project, action, data)
+        if action == "sync" and current is not None:
+            skill = _sync(root, current)
+        else:
+            skill = _transition(current, project, action, data)
         updated = [skill if s is current else s for s in self.skills]
         if current is None:
             updated.append(skill)
@@ -257,6 +267,8 @@ class Library:
         destination: Path | None = None
         if action in ("create", "save"):
             publication, destination = _prepare(root, skill, data)
+        if action in ("create", "save", "sync"):
+            skill["history"] = checkpoint(skill["history"], skill, action, data)
         self._commit(publication, updated)
         result = _view(skill)
         if destination is not None:
@@ -279,13 +291,50 @@ class Library:
             self.skills = updated
 
 
+def _sync(root: Path, current: Skill) -> Skill:
+    previous = current.get("installed")
+    if previous is None or _pending(current) or current["index"] is not None:
+        raise ValueError("Open the saved version before importing implementations.")
+    manifest = previous.get("manifest")
+    if manifest is None:
+        raise ValueError("No saved file list.")
+    steps, updated = implemented(root / previous["slug"], current["steps"], manifest)
+    skill = current.copy()
+    skill.update(steps=steps, revision=str(uuid4()))
+    build(skill)
+    skill["installed"] = {**previous, "steps": steps, "manifest": updated}
+    return skill
+
+
+def _restore(skill: Skill, data: dict[str, object]) -> Skill:
+    number = data.get("version")
+    history = skill["history"]
+    if type(number) is not int or not 1 <= number <= len(history):
+        raise ValueError("Choose an existing version.")
+    target = history[number - 1]["draft"].copy()
+    history = record(history, skill, "Board before restore")
+    if "working" in data:
+        working = data["working"]
+        if not isinstance(working, dict):
+            raise ValueError("Invalid working draft.")
+        history = record(history, read_draft(working), "Unsaved edits before restore")
+    if skill.get("installed"):
+        target["name"] = skill["name"]
+    skill.pop("layout", None)
+    skill.update(target)
+    skill["history"] = record(history, skill, f"Restored version {number}", named=True)
+    return skill
+
+
 def _transition(current: Skill | None, project: str, action: str, data: dict[str, object]) -> Skill:
     revision = str(uuid4())
     if current is None:
-        return {**definition(data), "id": str(uuid4()), "revision": revision, "index": None, "project": project}
+        return {**definition(data), "id": str(uuid4()), "revision": revision, "index": None, "project": project, "history": []}
     skill = current.copy()
     skill["revision"] = revision
     index = current["index"]
+    if action == "restore" and index is None:
+        return _restore(skill, data)
     if action == "edit":
         skill["index"] = None
         return skill
@@ -294,13 +343,14 @@ def _transition(current: Skill | None, project: str, action: str, data: dict[str
         skill.update(fields)
         return skill
     if action == "layout" and index is None:
-        skill["layout"] = _layout(data.get("layout"), len(current["steps"]))
+        settings(skill, data)
+        skill["layout"] = layout(data.get("layout"), len(current["steps"]))
         return skill
     if action == "start" and index is None:
         build(skill)
         skill["index"] = 0
         return skill
-    if action == "complete" and index is not None and index < len(current["steps"]):
+    if action == "complete" and index is not None and index < len(schedule(current["steps"])):
         skill["index"] = index + 1
         return skill
     raise ValueError("This action is unavailable at the current step.")
@@ -308,8 +358,9 @@ def _transition(current: Skill | None, project: str, action: str, data: dict[str
 
 def _prepare(root: Path, skill: Skill, data: dict[str, object]) -> tuple[AbstractContextManager[None], Path | None]:
     previous = skill.get("installed")
+    settings(skill, data)
     if data.get("layout") is not None:
-        skill["layout"] = _layout(data["layout"], len(skill["steps"]))
+        skill["layout"] = layout(data["layout"], len(skill["steps"]))
     if len(skill.get("layout", [])) != len(skill["steps"]):
         skill.pop("layout", None)
 
@@ -329,7 +380,7 @@ def _prepare(root: Path, skill: Skill, data: dict[str, object]) -> tuple[Abstrac
 
     manifest = previous.get("manifest") if previous else None
     if previous and manifest is None:
-        manifest = build(previous, linked_single=True).manifest()
+        manifest = legacy_manifest(previous)
     skill["installed"] = {"name": skill["name"], "description": skill["description"],
                           "steps": skill["steps"], "slug": plan.slug, "manifest": plan.manifest()}
     return installation(root, plan, manifest), root / plan.slug

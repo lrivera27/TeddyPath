@@ -5,6 +5,7 @@ from pathlib import Path
 from .definition import Problem, definition
 from .library import Library, summary
 from .skills import build
+from .updates import UpdateSession
 from .window import choose_folder
 
 
@@ -15,18 +16,27 @@ def _folder(value: object) -> str | None:
 
 
 class Editor:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, updates: UpdateSession | None = None) -> None:
         self.library = Library(directory)
+        self.updates = updates
 
     def html(self) -> bytes:
         resources = files("teddypath")
         page = resources.joinpath("index.html").read_bytes()
+        page = page.replace(b"{{theme}}", self.library.theme().encode("ascii"))
         page = page.replace(b"{{icon}}", b64encode(resources.joinpath("icon.png").read_bytes()))
-        for asset in ("app.css", "board.js", "app.js"):
+        for asset in ("app.css", "board.js", "app.js", "history.js", "updates.js"):
             page = page.replace(f"/* {asset} */".encode(), resources.joinpath(asset).read_bytes())
         return page
 
     def request(self, method: str, path: str, data: dict[str, object]) -> object:
+        if path.startswith("/updates"):
+            if self.updates is None:
+                return {"state": "offline"}
+            return self.updates.request(method, path, data)
+        if method == "POST" and path == "/theme":
+            self.library.set_theme(data.get("theme"))
+            return {}
         if method == "GET" and path == "/location":
             try:
                 return {"saved": self.library.saved_location()}

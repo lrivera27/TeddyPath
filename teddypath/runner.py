@@ -47,6 +47,7 @@ class Blocked:
 class Completed:
     state: State
     result: str
+    stdout: bytes | None
 
 
 def _names(value: object) -> tuple[str, ...]:
@@ -75,13 +76,43 @@ def _step(data: object) -> Step:
     )
 
 
+MAX_PASSES: Final = 100
+
+
+def visits(loops: list[tuple[int, int]]) -> list[int]:
+    """Expand disjoint, one-based loop ranges into zero-based progress slots."""
+    order: list[int] = []
+    last_end = 0
+    for end, (start, passes) in enumerate(loops, 1):
+        if not last_end < start <= end or not 1 <= passes <= MAX_PASSES:
+            raise ValueError(f"Invalid or overlapping loop at step {end}.")
+        order.append(end - 1)
+        if passes == 1:
+            continue
+        order.extend(list(range(start - 1, end)) * (passes - 1))
+        last_end = end
+    return order
+
+
+def _loop(data: object, number: int) -> tuple[int, int]:
+    if not isinstance(data, dict):
+        raise ValueError("Expected a step in skill.toml.")
+    start: object = data.get("loop_from", number)
+    passes: object = data.get("passes", 1)
+    if type(start) is not int or type(passes) is not int:
+        raise ValueError("Expected integer loop settings.")
+    return start, passes
+
+
 def _plan() -> Plan:
     raw = (ROOT / "skill.toml").read_bytes()
     data: dict[str, object] = tomllib.loads(raw.decode("utf-8"))
     steps = data.get("steps")
     if not isinstance(steps, list) or not steps:
         raise ValueError("Missing steps in skill.toml.")
-    return Plan(hashlib.sha256(raw).hexdigest(), _names(data.get("inputs", [])), tuple(map(_step, steps)))
+    order = visits([_loop(item, n) for n, item in enumerate(steps, 1)])
+    operations = list(map(_step, steps))
+    return Plan(hashlib.sha256(raw).hexdigest(), _names(data.get("inputs", [])), tuple(operations[i] for i in order))
 
 
 def _path(name: str) -> Path | Blocked:
@@ -93,11 +124,11 @@ def _path(name: str) -> Path | Blocked:
     return path
 
 
-def _script(path: Path, arguments: list[str], stdin: str) -> str | Blocked:
+def _script(path: Path, arguments: list[str], stdin: str) -> bytes | Blocked:
     try:
         process = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(path), *arguments],
-            input=stdin, capture_output=True, text=True, encoding="utf-8",
+            input=stdin.encode("utf-8"), capture_output=True,
             timeout=SCRIPT_TIMEOUT_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.TimeoutExpired:
@@ -105,13 +136,14 @@ def _script(path: Path, arguments: list[str], stdin: str) -> str | Blocked:
     except (OSError, ValueError) as error:
         return Blocked(f"{path.name}: {error}")
     if process.returncode:
-        message = process.stderr.strip() or process.stdout.strip() or f"Exited with status {process.returncode}."
+        error_text = process.stderr.strip() or process.stdout.strip()
+        message = error_text.decode("utf-8", errors="replace") or f"Exited with status {process.returncode}."
         return Blocked(f"{path.name}: {message}")
-    return process.stdout.rstrip("\r\n")
+    return process.stdout
 
 
 class RunScript:
-    def Execute(self, path: Path, arguments: list[str]) -> str | Blocked:
+    def Execute(self, path: Path, arguments: list[str]) -> bytes | Blocked:
         return _script(path, arguments, "")
 
 
@@ -124,12 +156,12 @@ class VerifyStep:
 
 
 class SaveProgress:
-    def Execute(self, file: Path, state: State, step: Step, result: str) -> Completed | Blocked:
+    def Execute(self, file: Path, state: State, step: Step, result: str, stdout: bytes | None) -> Completed | Blocked:
         advanced = self._advance(state, step, result)
         failure = self._save(file, advanced)
         if failure is not None:
             return failure
-        return Completed(advanced, result)
+        return Completed(advanced, result, stdout)
 
     def _advance(self, state: State, step: Step, result: str) -> State:
         values = state["values"].copy()
@@ -169,16 +201,17 @@ class AdvanceStepOrchestrator:
             return verifier
 
         arguments = [state["values"][key] for key in step.inputs]
-        result = self.run_script.Execute(script, arguments) if script is not None else answer
-        if isinstance(result, Blocked):
-            return result
+        stdout = self.run_script.Execute(script, arguments) if script is not None else None
+        if isinstance(stdout, Blocked):
+            return stdout
+        result = answer if stdout is None else stdout.decode("utf-8").rstrip("\r\n")
         if step.output and not result.strip():
             return Blocked(f"Expected a value for {step.output}.")
 
         failure = self.verify_step.Execute(verifier, arguments, result) if verifier is not None else None
         if failure is not None:
             return failure
-        return self.save_progress.Execute(file, state, step, result)
+        return self.save_progress.Execute(file, state, step, result, stdout)
 
 
 def _arguments(pairs: list[str], allowed: set[str]) -> dict[str, str]:
@@ -209,7 +242,6 @@ def _start(plan: Plan, directory: Path | None, pairs: list[str]) -> tuple[Path, 
     state: State = {"plan": plan.identity, "index": 0, "values": values}
     with file.open("x", encoding="utf-8") as initial:
         initial.write(json.dumps(state))
-    print(file.parent, flush=True)
     return file, state
 
 
@@ -218,6 +250,26 @@ def _editable_inputs(plan: Plan, index: int) -> set[str]:
         return set()
     consumed = {key for previous in plan.steps[:index] for key in previous.inputs}
     return set(plan.inputs).intersection(plan.steps[index].inputs) - consumed
+
+
+def _answer_name(plan: Plan, index: int) -> str | None:
+    if index >= len(plan.steps):
+        return None
+    step = plan.steps[index]
+    if step.instruction is None:
+        return None
+    if step.output:
+        return step.output
+    if step.verify or _needs_previous(plan, index):
+        return "@result"
+    return None
+
+
+def _needs_previous(plan: Plan, index: int) -> bool:
+    if index + 1 >= len(plan.steps) or plan.steps[index].output:
+        return False
+    following = plan.steps[index + 1]
+    return following.instruction is not None and not following.inputs
 
 
 def _resume(file: Path, plan: Plan, pairs: list[str]) -> tuple[State, str]:
@@ -232,46 +284,49 @@ def _resume(file: Path, plan: Plan, pairs: list[str]) -> tuple[State, str]:
     if values.keys() != expected or not all(isinstance(v, str) and v.strip() for v in values.values()):
         raise ValueError("Invalid saved values.")
 
-    step = plan.steps[index] if index < len(plan.steps) else None
-    answer = step.output if step and step.instruction else None
+    answer = _answer_name(plan, index)
     editable = _editable_inputs(plan, index)
     supplied = _arguments(pairs, editable | ({answer} if answer else set()))
     response = supplied.pop(answer, "") if answer else ""
+    if answer == "@result" and not response:
+        raise ValueError('Supply "@result=<value>" to next.')
     return {"plan": plan.identity, "index": index, "values": {**values, **supplied}}, response
 
 
-def _show(step: Step, state: State, previous: str) -> None:
+def _show(step: Step, state: State, previous: str, answer: str | None, directory: Path) -> None:
+    print(f"Run directory: {directory}")
     print(f'{state["index"] + 1}. {step.name}\n{step.instruction}')
     for name in step.inputs:
         print(name + " = " + json.dumps(state["values"][name], ensure_ascii=False))
     if not step.inputs and previous:
         print("Previous result = " + json.dumps(previous, ensure_ascii=False))
-    if step.output:
-        print(f'When complete, append "{step.output}=<value>" to next.')
+    if answer:
+        print(f'When complete, append "{answer}=<value>" to next.')
         return
     print("When complete, call next.")
 
 
 def run(plan: Plan, file: Path, state: State, answer: str, starting: bool,
         advance_step_orchestrator: AdvanceStepOrchestrator) -> None:
-    result = ""
+    previous = ""
     while state["index"] < len(plan.steps):
         step = plan.steps[state["index"]]
         if step.instruction is not None and starting:
-            _show(step, state, result)
+            _show(step, state, previous, _answer_name(plan, state["index"]), file.parent)
             return
         completed = advance_step_orchestrator.Orchestrate(file, state, step, answer)
         if isinstance(completed, Blocked):
             options = sorted(_editable_inputs(plan, state["index"]))
             arguments = " ".join(f'"{name}=<value>"' for name in options)
             hint = f"\nOptional corrections on next: {arguments}" if arguments else ""
-            sys.exit(f"BLOCKED: {step.name} — {completed.reason}{hint}")
+            sys.exit(f"BLOCKED: {step.name} — {completed.reason}{hint}\nRun directory: {file.parent}")
+        previous = completed.result if _needs_previous(plan, state["index"]) else ""
         state = completed.state
-        result = completed.result
+        if state["index"] == len(plan.steps) and completed.stdout is not None:
+            sys.stdout.buffer.write(completed.stdout)
+            return
         starting = True
         answer = ""
-    if result:
-        print(result)
     print("DONE")
 
 

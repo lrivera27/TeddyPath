@@ -50,6 +50,7 @@
 - [RUN-01] Keep `SKILL.md` small. Deliver the current instruction and necessary data only - Preserve progressive disclosure.
 - [RUN-02] A step runs in model or Python mode. Run its optional verifier only after execution succeeds. If no verifier is configured, the caller treats verification as passed without calling the verification use case. A configured verifier that cannot run is a failure. An execution or verification failure leaves the step pending - Never skip failed work.
 - [RUN-03] Resolve bundled files relative to the skill directory. Keep per-run state outside it and avoid dependencies on the editor, MCP or machine-specific paths - Let a copied skill run independently.
+- [RUN-04] Generate skill.toml and a Python helper for every skill. Store step text, bindings and source copies in TOML. Run only bundled Python files. Reveal one model instruction at a time and return final script stdout exactly - Keep unrelated steps out of context and preserve template formatting.
 
 ## Testing
 

@@ -5,17 +5,22 @@ import sys
 from typing import Final, TypedDict
 import unicodedata
 
+from .runner import MAX_PASSES, visits
+
 
 MAX_STEPS: Final = 50
 MAX_SCRIPT_BYTES: Final = 65_536
 NAME: Final = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,47}")
-STEP_FIELDS: Final = {"instruction", "python", "script", "title", "inputs", "output", "verify"}
+STEP_FIELDS: Final = {"instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from"}
 
 
 class Fields(TypedDict, total=False):
     instruction: str
     python: str
     script: str
+    brief: str
+    passes: int
+    loop_from: int
     title: str
     inputs: list[str]
     output: str
@@ -102,7 +107,7 @@ def _step(entry: object, number: int) -> Step:
         return _text(entry, 4000, "instruction", number)
     if not isinstance(entry, dict) or entry.keys() - STEP_FIELDS:
         raise Problem("Choose an instruction, a Python task or a script.", "instruction", number)
-    if len(entry.keys() & {"instruction", "python", "script"}) != 1:
+    if len(entry.keys() & {"instruction", "python", "script", "brief"}) != 1:
         raise Problem("Choose one step type.", "instruction", number)
 
     fields: Fields = {}
@@ -112,6 +117,16 @@ def _step(entry: object, number: int) -> Step:
         fields["python"] = _text(entry["python"], 4000, "python", number)
     if "script" in entry:
         fields["script"] = _source(entry["script"], "script", number)
+    if "brief" in entry:
+        fields["brief"] = _text(entry["brief"], 4000, "brief", number)
+    if "passes" in entry or "loop_from" in entry:
+        start: object = entry.get("loop_from", number)
+        passes: object = entry.get("passes")
+        if type(start) is not int or not 1 <= start <= number:
+            raise Problem("Choose this step or an earlier step.", "loop_from", number)
+        if type(passes) is not int or not 2 <= passes <= MAX_PASSES:
+            raise Problem(f"Choose 2–{MAX_PASSES} passes.", "passes", number)
+        fields.update(loop_from=start, passes=passes)
     if "title" in entry:
         fields["title"] = _text(entry["title"], 80, "title", number)
     if "verify" in entry:
@@ -166,13 +181,25 @@ def _validate(step: Fields, number: int) -> None:
         raise Problem(hint, "output", number)
 
 
+def schedule(steps: list[Step]) -> list[int]:
+    fields = [fields_for(step) for step in steps]
+    return visits([(step.get("loop_from", n), step.get("passes", 1)) for n, step in enumerate(fields, 1)])
+
+
 def validate(steps: list[Fields], description: str) -> list[str]:
     """Validate the complete plan and identify inputs supplied by the caller."""
     if re.search("[<>]", description):
         raise Problem("Remove angle brackets from the description.", "description")
+    last_end = 0
     producers: dict[str, int] = {}
     for number, step in enumerate(steps, 1):
         _validate(step, number)
+        if step.get("brief") == "":
+            raise Problem("Describe what the script should do.", "brief", number)
+        if step.get("loop_from", number) <= last_end:
+            raise Problem("Loops cannot overlap. Choose a later start.", "loop_from", number)
+        if "passes" in step:
+            last_end = number
         output = step.get("output")
         if not output:
             continue
@@ -192,6 +219,8 @@ def validate(steps: list[Fields], description: str) -> list[str]:
 
 def instruction(step: Step, number: int) -> str:
     fields = fields_for(step)
+    if "brief" in fields:
+        return f"Implement scripts/step-{number}.py using REFINE.md.\n\n" + fields["brief"]
     if "script" in fields:
         path = f"scripts/step-{number}.py"
         args = "".join(f' "<{name}>"' for name in fields.get("inputs", []))

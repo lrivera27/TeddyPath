@@ -1,18 +1,17 @@
 """Bundle the editor using only Python's standard library."""
 from pathlib import Path
 import sys
-from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from teddypath.package import package, source_files
+from teddypath.releases import build_revision
 
 
 def main() -> None:
     root = Path(__file__).resolve().parent
     output = Path(sys.argv[1]) if len(sys.argv) == 2 else root / "dist" / "TeddyPath.pyzw"
     output.parent.mkdir(exist_ok=True)
-    with ZipFile(output, "w") as archive:
-        archive.write(root / "TeddyPath.pyw", "__main__.py")
-        for path in sorted((root / "teddypath").iterdir()):
-            if path.name == "icon.png" or path.suffix in {".py", ".html", ".css", ".js"}:
-                archive.write(path, path.relative_to(root).as_posix())
+    output.write_bytes(package(source_files(root), build_revision(root)))
     print(output)
 
 

@@ -1,5 +1,11 @@
 const id = name => document.getElementById(name)
 const paths = {
+  update:'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
+  history:'M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6M12 7v5l3 2',
+  moon:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',
+  sun:'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+  loop: 'M4 10V8a3 3 0 0 1 3-3h13l-3-3m3 3-3 3M20 14v2a3 3 0 0 1-3 3H4l3 3m-3-3 3-3',
+  line: 'M5 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM5 6h4c6 0 0 12 6 12h4m0 0a2 2 0 1 0 4 0 2 2 0 0 0-4 0Z',
   grid: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
   agent: 'M10 3c1.4 7 2 7.6 9 9-7 1.4-7.6 2-9 9-1.4-7-2-7.6-9-9 7-1.4 7.6-2 9-9Z M19 2v6m-3-3h6',
@@ -72,7 +78,8 @@ document.querySelectorAll('[data-dismiss]').forEach(button => {
   button.onclick = () => button.closest('dialog').close()
 })
 
-const token = location.hash.slice(1) || sessionStorage.getItem('session')
+const [sessionToken, resumeSkill] = location.hash.slice(1).split('/')
+const token = sessionToken || sessionStorage.getItem('session')
 if (location.hash) {
   sessionStorage.setItem('session', token)
   history.replaceState(null, '', location.pathname)
@@ -97,6 +104,29 @@ async function api(path, data, keepalive = false) {
 }
 const send = (action, data) => api('/skill/' + action, data)
 const identity = () => ({id:state.id, revision:state.revision})
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme
+  const dark = theme === 'dark'
+  id('theme').replaceChildren(icon(dark ? 'sun' : 'moon'))
+  id('theme').title = dark ? 'Switch to light mode' : 'Switch to dark mode'
+  id('theme').setAttribute('aria-pressed', dark)
+}
+applyTheme(document.documentElement.dataset.theme)
+onClick('theme', async () => {
+  const previous = document.documentElement.dataset.theme
+  const theme = previous === 'dark' ? 'light' : 'dark'
+  id('theme').disabled = true
+  applyTheme(theme)
+  try {
+    await api('/theme', {theme})
+  } catch (error) {
+    applyTheme(previous)
+    notify(error.message, true)
+  } finally {
+    id('theme').disabled = false
+  }
+})
 
 function notify(text = '', error = false) {
   clearTimeout(messageTimer)
@@ -177,7 +207,10 @@ async function initialize() {
   if (saved !== null) {
     try {
       project = saved
-      return showLibrary(await browse(saved))
+      showLibrary(await browse(saved))
+      const previous = library.items.find(item => item.id === resumeSkill)
+      if (previous) openSkill(await send('inspect', {id:previous.id}))
+      return
     } catch {
       id('setup-note').textContent = 'Your previous folder is unavailable. Choose another local folder.'
     }
@@ -244,8 +277,9 @@ onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('C
 // Authoring view. A card's position never participates in the serialized step.
 function editable(step) {
   if (typeof step === 'string') step = {instruction:step}
-  const kind = 'script' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
+  const kind = 'script' in step || 'brief' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
   return {kind, title:step.title || '', text:step.instruction || step.python || '',
+          brief:step.brief || '', describe:!('script' in step), passes:step.passes ?? 2, connectors:{},
           script:step.script || '', verify:step.verify ?? null, inputs:(step.inputs || []).join(', '),
           output:step.output || ''}
 }
@@ -253,7 +287,12 @@ function inputNames(step) {
   return step.inputs.trim() ? step.inputs.split(',').map(name => name.trim()) : []
 }
 function serialize(step) {
-  const result = {[step.kind]:step.kind === 'script' ? step.script : step.text}
+  const result = step.kind === 'script' && step.describe ? {brief:step.brief} :
+    {[step.kind]:step.kind === 'script' ? step.script : step.text}
+  if (step.loopStart) {
+    result.loop_from = state.steps.indexOf(step.loopStart) + 1
+    result.passes = step.passes
+  }
   if (step.title.trim()) result.title = step.title.trim()
   if (step.inputs.trim()) result.inputs = inputNames(step)
   if (step.output.trim()) result.output = step.output.trim()
@@ -263,7 +302,8 @@ function serialize(step) {
 function definition() {
   return {name:state.name, description:state.description, steps:state.steps.map(serialize)}
 }
-const positions = () => state.steps.map(({point}) => ({...point}))
+const layoutData = () => ({snap:board.snap, lines:board.style,
+  layout:state.steps.map(({point, connectors}) => ({...point, ...connectors}))})
 const stepCount = n => n + (n === 1 ? ' step' : ' steps')
 const stepName = (step, i) => step.title.trim() || (step.kind === 'script' ? 'step-' + (i+1) + '.py' : step.text.trim().split('\n')[0] || 'Untitled step')
 const current = () => state.steps[selected]
@@ -273,7 +313,9 @@ function openSkill(data, index = -1) {
   dirty = showErrors = false
   if (data.mode !== 'edit') return preview()
   page('editor')
-  state.steps = data.steps.map(editable)
+  const original = data.steps
+  state.steps = original.map(editable)
+  original.forEach((step, i) => { state.steps[i].loopStart = state.steps[step.loop_from - 1] })
   plan = null
   selected = index
   id('inspector').hidden = false
@@ -281,7 +323,7 @@ function openSkill(data, index = -1) {
   id('name').readOnly = Boolean(data.installed)
   id('name').title = data.installed ? 'The first save fixes the folder name.' : ''
   id('description').value = data.description
-  board.load(state.steps, data.layout)
+  board.load(state.steps, data.layout, data.snap, data.lines)
   selectStep(index)
   saveStatus()
   validationStatus()
@@ -291,6 +333,7 @@ function openSkill(data, index = -1) {
 function saveStatus() {
   id('save-state').textContent = dirty ? 'Unsaved changes' : pendingLayout ? 'Saving layout…' :
     state.pending ? 'Draft changes' : state.installed ? 'Saved' : state.id ? 'Draft saved' : 'New skill'
+  id('sync').hidden = !state.installed || state.pending || dirty
   id('save-state').classList.toggle('dirty', dirty)
 }
 
@@ -300,12 +343,12 @@ function persistLayout() {
     saveStatus()
     return
   }
-  const draft = state, layout = positions()
+  const draft = state, layout = layoutData()
   ++pendingLayout
   saveStatus()
   layoutSave = layoutSave.then(async () => {
     if (draft !== state) return
-    const response = await send('layout', {...identity(), layout})
+    const response = await send('layout', {...identity(), ...layout})
     draft.revision = response.revision
   }).catch(error => {
     dirty = true
@@ -357,6 +400,7 @@ function displayProblem() {
   if (problem.hidden) return
   problem.textContent = plan.error
   const field = id(plan.field === 'python' ? 'instruction' : plan.field)
+  if (field?.closest('details')) field.closest('details').open = true
   if (field) field.setAttribute('aria-invalid', 'true')
 }
 
@@ -417,7 +461,8 @@ function selectStep(index, focus = false) {
     return
   }
   const step = current()
-  for (const key of ['title','inputs','output','script','verify']) id(key).value = step[key] ?? ''
+  stepSettings(step, index)
+  for (const key of ['title','inputs','output','script','verify','brief']) id(key).value = step[key] ?? ''
   id('instruction').value = step.text
   id('earlier').disabled = !index
   id('later').disabled = index === state.steps.length - 1
@@ -426,8 +471,74 @@ function selectStep(index, focus = false) {
   bindings()
   board.reveal(index)
   const script = step.kind === 'script'
-  if (focus || !(script ? step.script : step.text)) id(script ? 'script' : 'instruction').focus()
+  if (focus || !(script ? step.describe ? step.brief : step.script : step.text)) focusBody()
 }
+
+function focusBody() {
+  id(current().kind !== 'script' ? 'instruction' : current().describe ? 'brief' : 'script').focus()
+}
+
+function stepSettings(step, index) {
+  id('loop-settings').open = Boolean(step.loopStart)
+  id('loop_from').replaceChildren(new Option('Off', ''), ...state.steps.slice(0,index+1).map((s,i) =>
+    new Option(i === index ? 'This step only' : 'From ' + (i+1) + ' · ' + stepName(s,i).slice(0,32), i)))
+  id('loop_from').value = step.loopStart ? state.steps.indexOf(step.loopStart) : ''
+  id('passes').value = step.passes
+  loopLabel()
+  id('connection').hidden = state.steps.length === 1
+  id('to-card').hidden = index === 0
+  id('from-card').hidden = index === state.steps.length - 1
+  for (const key of ['incoming','outgoing','line']) id(key).value = step.connectors[key] || ''
+  lineLabel()
+}
+
+function loopLabel() {
+  const step = current()
+  id('pass-field').hidden = !step.loopStart
+  id('loop-label').textContent = step.loopStart ? step.passes + ' passes' : 'Off'
+}
+
+function lineLabel() {
+  const style = selected === state.steps.length-1 ? '' : current().connectors.line || board.style
+  id('line-label').textContent = style
+}
+
+for (const key of ['incoming','outgoing','line']) {
+  if (key !== 'line') id(key).replaceChildren(new Option('Automatic', ''),
+    ...['Top','Bottom','Left','Right'].map(side => new Option(side, side.toLowerCase())))
+  id(key).onchange = e => {
+    const settings = current().connectors
+    if (e.target.value) settings[key] = e.target.value
+    else delete settings[key]
+    board.lines()
+    lineLabel()
+    persistLayout()
+  }
+}
+id('loop_from').onchange = e => {
+  current().loopStart = state.steps[e.target.value]
+  loopLabel()
+  markChanged()
+}
+id('passes').oninput = e => {
+  current().passes = Number(e.target.value)
+  loopLabel()
+  markChanged()
+}
+
+function scriptMode(describe) {
+  current().describe = describe
+  setTypeView()
+  markChanged()
+  focusBody()
+}
+onClick('describe', () => scriptMode(true))
+onClick('write', () => scriptMode(false))
+onClick('sync', () => perform(async () => {
+  if (dirty) return notify('Save your edits before importing.', true)
+  openSkill(await send('sync', identity()), selected)
+  notify('Imported the finished scripts. Review the Python code before running it.')
+}))
 
 function setTypeView() {
   const step = current()
@@ -435,7 +546,11 @@ function setTypeView() {
     button.setAttribute('aria-pressed', step.kind === button.dataset.type)
   })
   id('text-field').hidden = step.kind === 'script'
-  id('source-field').hidden = step.kind !== 'script'
+  id('script-mode').hidden = step.kind !== 'script'
+  id('source-field').hidden = step.kind !== 'script' || step.describe
+  id('brief-field').hidden = !step.describe
+  id('describe').setAttribute('aria-pressed', step.describe)
+  id('write').setAttribute('aria-pressed', !step.describe)
   const task = step.kind === 'python'
   id('instruction-label').textContent = task ? 'Task description' : 'Instruction'
   id('instruction').placeholder = task ? 'What should the agent write and run?' : 'What should the agent do?'
@@ -443,7 +558,7 @@ function setTypeView() {
   id('add-check').hidden = step.verify !== null
   id('check-field').hidden = step.verify === null
   id('check-hint').textContent = (step.kind === 'script' ? 'Same arguments, script result on stdin.' :
-    'Same arguments. Name an output to pass the agent’s answer on stdin.') + ' Exit nonzero to block the step.'
+    'Same arguments, agent’s answer on stdin.') + ' Exit nonzero to block the step.'
 }
 
 function bindings() {
@@ -483,6 +598,10 @@ function changeStructure(index) {
 
 function reorder(delta) {
   const next = selected + delta
+  const proposed = [...state.steps]
+  proposed.splice(next, 0, ...proposed.splice(selected, 1))
+  if (proposed.some((s,i) => s.loopStart && proposed.indexOf(s.loopStart) > i))
+    return notify('Change the loop start before moving this step.', true)
   state.steps.splice(next, 0, ...state.steps.splice(selected, 1))
   changeStructure(next)
 }
@@ -490,6 +609,8 @@ function reorder(delta) {
 onClick('earlier', () => reorder(-1))
 onClick('later', () => reorder(1))
 onClick('remove', () => {
+  if (state.steps.some(s => s !== current() && s.loopStart === current()))
+    return notify('Change the loop start before removing this step.', true)
   if (!confirm('Remove step ' + (selected+1) + ' from this skill?')) return
   state.steps.splice(selected, 1)
   changeStructure(Math.min(selected, state.steps.length - 1))
@@ -522,7 +643,7 @@ for (const field of ['name', 'description']) {
 id('name').onkeydown = e => {
   if (e.key === 'Enter') selectStep(0, true)
 }
-for (const field of ['title', 'instruction', 'inputs', 'output', 'script', 'verify']) {
+for (const field of ['title', 'instruction', 'inputs', 'output', 'script', 'verify', 'brief']) {
   id(field).oninput = e => {
     current()[field === 'instruction' ? 'text' : field] = e.target.value
     if (field === 'inputs' || field === 'output') bindings()
@@ -535,7 +656,7 @@ document.querySelectorAll('[data-type]').forEach(button => {
     current().kind = button.dataset.type
     setTypeView()
     markChanged()
-    id(current().kind === 'script' ? 'script' : 'instruction').focus()
+    focusBody()
   }
 })
 onClick('add-check', () => {
@@ -614,10 +735,10 @@ function saveMenu(show) {
 onClick('save-options', () => saveMenu(id('save-menu').hidden))
 document.addEventListener('click', e => { if (!e.target.closest('#save-options')) saveMenu(false) })
 
-async function save(action) {
+async function save(action, label = '') {
   const needsValidation = action !== 'draft' || !state.name.trim()
   if (needsValidation && (!plan || plan.error) && !await checkPlan(true)) return
-  const data = {...definition(), ...identity(), project, layout:positions()}
+  const data = {...definition(), ...identity(), project, ...layoutData(), label}
   if (action === 'preview') data.preview = true
   if (action === 'draft') data.draft = true
   const focused = document.activeElement
@@ -640,7 +761,10 @@ async function save(action) {
     dirty = false
     id('name').readOnly = Boolean(result.installed)
     saveStatus()
+    if (label) return
     if (action === 'preview') return openSkill(await send('start', identity()))
+    if (action !== 'draft' && data.steps.some(s => s.brief))
+      return notify('Ask Codex to implement the scripts in ' + result.destination + '/REFINE.md')
     notify(action === 'draft' ? 'Draft saved locally.' :
       (action === 'export' ? 'Copy exported to ' : 'Skill saved to ') + result.destination)
   } catch (error) {
@@ -658,17 +782,20 @@ for (const [button,action] of Object.entries({save:'save',preview:'preview',expo
 function preview() {
   page('preview-page')
   const done = state.mode === 'done'
-  const kind = state.script ? 'script' : state.task ? 'python' : 'instruction'
+  const kind = state.script || state.brief ? 'script' : state.task ? 'python' : 'instruction'
   id('progress-label').textContent = done ? stepCount(state.count) : 'Step ' + state.step + ' of ' + state.count
-  id('progress-track').replaceChildren(...Array.from({length:state.count}, (_, i) =>
-    el('span', done || i < state.step ? 'visited' : '')))
+  const segments = Math.min(state.count, 50)
+  const progress = done ? segments : Math.ceil(state.step * segments / state.count)
+  id('progress-track').replaceChildren(...Array.from({length:segments}, (_, i) =>
+    el('span', i < progress ? 'visited' : '')))
   id('preview-kind').replaceChildren(done ? labeled('kind script', 'ok', 'Preview complete') : kindLabel(kind))
   id('preview-name').textContent = done ? 'You reached the end of the skill' :
-    state.title || (state.script ? 'step-' + state.step + '.py' : 'Step ' + state.step)
+    state.title || (state.script ? 'step-' + state.card + '.py' : 'Step ' + state.card)
   const content = id('preview-value')
   content.replaceChildren()
   if (done) content.textContent = 'Your draft is saved locally. Return to the board to edit or save the skill folder.'
   else {
+    if (state.passes > 1) content.append(el('p', 'hint', 'Pass ' + state.visit + ' of ' + state.passes))
     if (state.inputs.length) content.append(el('p', 'hint', 'Inputs: ' + state.inputs.join(', ')))
     content.append(el(state.script ? 'pre' : 'p', '', state.script || state.instruction))
     if (state.output) content.append(el('p', 'hint', 'Output: ' + state.output))
@@ -680,7 +807,9 @@ function preview() {
     details.append(el('summary', '', 'Python check'), el('pre', '', state.verify))
     check.append(details)
   }
-  id('preview-note').textContent = 'Walkthrough only. Scripts and checks do not run here.'
+  const exact = (state.script || state.brief) && state.step === state.count
+  id('preview-note').textContent = exact ? 'The helper returns this script’s output exactly. Preview does not run code.' :
+    'Walkthrough only. Scripts and checks do not run here.'
   id('next').replaceChildren(done ? 'Back to editor' : state.step === state.count ? 'Finish preview' : 'Next step', icon('arrow'))
   id('next').onclick = done ? returnToEditor : () => perform(async () => openSkill(await send('complete', identity())))
 }
@@ -741,7 +870,8 @@ async function refresh() {
   const previous = state, revision = previous?.revision, folder = project
   try {
     const data = previous ? await send('inspect', {id:previous.id, since:revision}) : await browse(folder)
-    if (busy || pendingLayout || state !== previous || state?.revision !== revision || folder !== project) return
+    if (busy || pendingLayout || state !== previous || state?.revision !== revision || folder !== project ||
+        document.querySelector('dialog[open]')) return
     if (!previous) {
       if (JSON.stringify(data) !== JSON.stringify(library)) showLibrary(data)
       return

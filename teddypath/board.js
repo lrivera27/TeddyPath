@@ -1,43 +1,137 @@
 // Positions are just a view of the ordered steps. Only the inspector changes order.
 const CARD = {width: 254, height: 174}
 const GAP = {x: 82, y: 86}
+const GRID = 22
+const SNAP_RADIUS_PX = 10
 const clamp = (value, min, max) => Math.max(min, Math.min(value, max))
 
-function arrangement(count) {
+function arrangement(count, pitch) {
   const columns = count <= 3 ? count : count === 4 ? 2 : Math.ceil(Math.sqrt(count * 1.25))
   return Array.from({length: count}, (_, i) => {
     const row = Math.floor(i / columns)
     const col = row % 2 ? columns - 1 - i % columns : i % columns
-    return {x: col * (CARD.width + GAP.x), y: row * (CARD.height + GAP.y)}
+    return {x: col * pitch.x, y: row * pitch.y}
   })
 }
 
-function flowLink(a, b, active) {
-  const dx = b.x - a.x, dy = b.y - a.y
-  const horizontal = Math.abs(dx / CARD.width) >= Math.abs(dy / CARD.height)
-  const sx = horizontal ? Math.sign(dx) : 0
-  const sy = horizontal ? 0 : Math.sign(dy)
-  const x = a.x + (1 + sx) * CARD.width / 2
-  const y = a.y + (1 + sy) * CARD.height / 2
-  const u = b.x + (1 - sx) * CARD.width / 2 - 5 * sx
-  const v = b.y + (1 - sy) * CARD.height / 2 - 5 * sy
-  const bend = Math.max(6, Math.abs(horizontal ? u - x : v - y) * .52)
-  const path = 'M' + [x,y] + ' C' + [x + sx*bend, y + sy*bend, u - sx*bend, v - sy*bend, u, v]
-  const arrow = 'M' + [u - sx*7 - sy*5, v - sy*7 - sx*5] + ' L' + [u,v,u - sx*7 + sy*5,v - sy*7 + sx*5]
-  const group = svg('g', {class: active ? 'active' : ''})
-  group.append(svg('path', {d: path}), svg('circle', {cx: x, cy: y, r: 4}), svg('path', {d: arrow}))
+// Compare only immediate neighbors in the same row or column. Card order is irrelevant.
+function equalSpacing(points, raw, axis, zoom) {
+  const across = axis === 'x' ? 'y' : 'x'
+  const size = axis === 'x' ? CARD.width : CARD.height
+  const radius = Math.min(SNAP_RADIUS_PX / zoom, 32)
+  const lane = points.filter(p => Math.abs(p[across] - raw[across]) <= radius)
+    .sort((a,b) => a[axis] - b[axis])
+  if (lane.length < 2) return null
+  const before = lane.filter(p => p[axis] < raw[axis])
+  const after = lane.slice(before.length)
+  const candidates = []
+  function consider(a, b, slot) {
+    const pitch = (b[axis] - a[axis]) / (slot === 1 ? 2 : 1)
+    if (pitch <= size || Math.abs(a[across]-b[across]) > radius) return
+    const start = slot === 0 ? a[axis]-pitch : a[axis]
+    const value = start + slot*pitch
+    if (Math.abs(value) > 1e6 || Math.abs(value-raw[axis]) > radius) return
+    const lanePosition = (a[across] + b[across])/2
+    const point = {[axis]:value,[across]:lanePosition}
+    if (points.some(p => Math.abs(p.x-point.x) < CARD.width && Math.abs(p.y-point.y) < CARD.height)) return
+    candidates.push({axis, point, start, pitch, gap:pitch-size, distance:Math.hypot(raw.x-point.x, raw.y-point.y)})
+  }
+  const left = before.at(-1), right = after[0]
+  if (before.length >= 2) consider(before.at(-2), left, 2)
+  if (left && right) consider(left, right, 1)
+  if (after.length >= 2) consider(right, after[1], 0)
+  return candidates.sort((a,b) => a.distance-b.distance)[0]
+}
+
+function gapGuide(match, zoom) {
+  const horizontal = match.axis === 'x'
+  const group = svg('g', {})
+  const across = horizontal ? match.point.y + CARD.height*.28 : match.point.x + CARD.width*.28
+  const tick = 5 / zoom
+  for (const n of [1,2]) {
+    const end = match.start + n*match.pitch, start = end-match.gap
+    const xy = (along, offset=0) => horizontal ? [along,across+offset] : [across+offset,along]
+    const d = 'M'+xy(start)+' L'+xy(end)+' M'+xy(start,-tick)+' L'+xy(start,tick)+
+      ' M'+xy(end,-tick)+' L'+xy(end,tick)
+    group.append(svg('path',{d}))
+    const [x,y] = xy((start+end)/2,-15/zoom)
+    const label = svg('text',{x,y,'font-size':12/zoom,'stroke-width':4/zoom})
+    label.textContent = Number(match.gap.toFixed(2))
+    group.append(label)
+  }
   return group
 }
 
-function cardContent(step, index, invalid) {
+const sides = {top:[0,-1], bottom:[0,1], left:[-1,0], right:[1,0]}
+
+// Route a pinned connection through the gap or around the two outside edges.
+function detour(a, b, start, end, curved) {
+  const [x,y] = start, [u,v] = end
+  const routes = [[[x,v]], [[u,y]]]
+  for (const col of [(x+u)/2, Math.min(a.x,b.x)-24, Math.max(a.x,b.x)+CARD.width+24])
+    routes.push([[col,y],[col,v]])
+  for (const row of [(y+v)/2, Math.min(a.y,b.y)-24, Math.max(a.y,b.y)+CARD.height+24])
+    routes.push([[x,row],[u,row]])
+
+  function clear([left,top], [right,bottom]) {
+    return [a,b].every(card => Math.max(left,right) <= card.x || Math.min(left,right) >= card.x+CARD.width ||
+      Math.max(top,bottom) <= card.y || Math.min(top,bottom) >= card.y+CARD.height)
+  }
+  const turns = routes.find(points => [...points,end].every((p,i) => clear(i ? points[i-1] : start,p))) || []
+  if (!curved) return ' L' + [start,...turns,end]
+  const points = [start,...turns,end]
+  const midpoint = (p,q) => p.map((n,i) => (n+q[i])/2)
+  return points.slice(1).map((p,i) => ' Q' + [points[i],midpoint(points[i],p)]).join('') + ' Q' + end + ' '
+}
+
+function flowLink(from, to, style, active) {
+  const group = svg('g', {class: active ? 'active' : ''})
+  if (style === 'hidden') return group
+  const a = from.point, b = to.point
+  const dx = b.x - a.x, dy = b.y - a.y
+  const horizontal = Math.abs(dx / CARD.width) >= Math.abs(dy / CARD.height)
+  const auto = horizontal ? [Math.sign(dx) || 1,0] : [0,Math.sign(dy)]
+  const [sx,sy] = sides[from.connectors.outgoing] || auto
+  const [tx,ty] = sides[to.connectors.incoming] || auto.map(v => -v)
+  const x = a.x + (1 + sx) * CARD.width / 2
+  const y = a.y + (1 + sy) * CARD.height / 2
+  const u = b.x + (1 + tx) * CARD.width / 2 + 6 * tx
+  const v = b.y + (1 + ty) * CARD.height / 2 + 6 * ty
+  const bend = clamp(Math.hypot(u-x,v-y) * .52, 24, 160)
+  const start = 'M' + [x,y]
+  let path = start + ' C' + [x+sx*bend,y+sy*bend,u+tx*bend,v+ty*bend,u,v]
+  let ax = tx, ay = ty
+  const straight = style === 'straight'
+  if (straight) group.classList.add('straight')
+  const blocked = (u-x)*sx + (v-y)*sy <= 0 || (x-u)*tx + (y-v)*ty <= 0
+  if (blocked) {
+    const route = detour(a,b,[x+sx*24,y+sy*24],[u+tx*18,v+ty*18],!straight)
+    path = start + route + (straight ? ' L' : '') + [u,v]
+  } else if (straight) {
+    const length = Math.hypot(x-u,y-v)
+    ax = (x-u)/length
+    ay = (y-v)/length
+    path = start + ' L' + [u,v]
+  }
+  const arrow = 'M' + [u+ax*7-ay*5,v+ay*7+ax*5] + ' L' + [u,v,u+ax*7+ay*5,v+ay*7-ax*5]
+  group.append(svg('path', {d:path}), svg('circle', {cx:x, cy:y, r:4}), svg('path', {d:arrow}))
+  return group
+}
+
+function cardContent(step, index, invalid, steps) {
   const top = kindLabel(step.kind)
+  if (step.loopStart) {
+    const start = steps.indexOf(step.loopStart) + 1
+    top.append(labeled('repeat', 'loop', (start === index+1 ? '' : start + '–' + (index+1) + ' ') + '×' + step.passes))
+  }
   top.append(el('span', 'rank', String(index + 1).padStart(2, '0')))
   const body = el('span', 'card-body')
   const title = step.title.trim()
-  const text = step.text.trim()
-  const script = step.kind === 'script'
+  const brief = step.kind === 'script' && step.describe
+  const text = (brief ? step.brief : step.text).trim()
+  const script = step.kind === 'script' && !brief
   const empty = script ? !step.script.trim() : !text
-  const first = script ? 'step-' + (index + 1) + '.py' : step.kind === 'python' ? 'Describe a task' : 'Write an instruction'
+  const first = brief ? 'Describe for Codex' : script ? 'step-' + (index + 1) + '.py' : step.kind === 'python' ? 'Describe a task' : 'Write an instruction'
   const lines = step.script.trim().split('\n').length
   const description = script ? (title ? first + ' · ' : '') + lines + (lines === 1 ? ' line' : ' lines') : text
   if (!title && !script && text) body.classList.add('no-title')
@@ -47,6 +141,7 @@ function cardContent(step, index, invalid) {
 
   const footer = el('span', 'port-info')
   const inputs = inputNames(step)
+  if (brief && !invalid) footer.append(labeled('refine', 'python', 'Codex'))
   if (invalid) footer.append(labeled('warning', 'alert', 'Needs attention'))
   if (!invalid && inputs.length) {
     const port = el('span')
@@ -95,6 +190,17 @@ class Board {
     id('out').onclick = () => this.scale(this.zoom / 1.2)
     id('percent').onclick = () => this.scale(1)
     id('fit').onclick = () => this.fit()
+    id('snap').onclick = () => {
+      this.snap = !this.snap
+      id('snap').setAttribute('aria-pressed', this.snap)
+      this.transform()
+      this.onLayout()
+    }
+    id('lines').onchange = e => {
+      this.style = e.target.value
+      this.lines()
+      this.onLayout()
+    }
     id('arrange').onclick = () => {
       this.arrange()
       this.draw()
@@ -104,21 +210,35 @@ class Board {
     new ResizeObserver(() => this.resize()).observe(this.viewport)
   }
 
-  load(steps, layout) {
+  load(steps, layout, snap = false, style = 'curved') {
+    this.snap = snap
+    this.style = id('lines').value = style
+    id('snap').setAttribute('aria-pressed', snap)
     this.steps = steps
     this.selected = this.invalid = -1
     this.tool(false)
     this.arrange()
     if (layout) {
       this.custom = steps.some(({point}, i) => point.x !== layout[i].x || point.y !== layout[i].y)
-      steps.forEach((step, i) => { step.point = {...layout[i]} })
+      steps.forEach((step, i) => {
+        const {x,y,...connectors} = layout[i]
+        step.point = {x,y}
+        step.connectors = connectors
+      })
     }
     this.draw()
     this.fit()
   }
 
+  point(x, y, snap = this.snap) {
+    const unit = snap ? GRID : 1
+    const align = n => clamp(Math.round(n/unit)*unit, -1e6, 1e6)
+    return {x:align(x), y:align(y)}
+  }
+
   arrange() {
-    const points = arrangement(this.steps.length)
+    const pitch = this.point(CARD.width + GAP.x, CARD.height + GAP.y)
+    const points = arrangement(this.steps.length, pitch)
     this.steps.forEach((step, i) => { step.point = points[i] })
     this.custom = false
   }
@@ -132,7 +252,7 @@ class Board {
       const point = {x: previous.x + CARD.width + GAP.x, y: previous.y}
       while (this.steps.some(s => s.point && Math.abs(s.point.x - point.x) < CARD.width + 10 &&
               Math.abs(s.point.y - point.y) < CARD.height + 10)) point.y += CARD.height + GAP.y
-      last.point = point
+      last.point = this.point(point.x, point.y)
     }
     this.selected = selected
     this.invalid = -1
@@ -141,6 +261,7 @@ class Board {
   }
 
   draw() {
+    id('guides').replaceChildren()
     const nodes = this.steps.map((step, i) => {
       const button = el('button', 'card')
       button.dataset.index = i
@@ -156,17 +277,18 @@ class Board {
   renderCard(i, button = id('cards').children[i]) {
     const step = this.steps[i]
     button.className = 'card ' + step.kind
-    button.classList.toggle('blank', !(step.kind === 'script' ? step.script : step.text).trim())
+    button.classList.toggle('blank', !(step.kind === 'script' ? step.describe ? step.brief : step.script : step.text).trim())
     button.classList.toggle('selected', this.selected === i)
     button.classList.toggle('invalid', this.invalid === i)
     button.setAttribute('aria-pressed', this.selected === i)
     button.setAttribute('aria-label', 'Step ' + (i + 1) + ', ' + kinds[step.kind].label + ', ' + stepName(step, i))
     button.style.transform = 'translate(' + step.point.x + 'px,' + step.point.y + 'px)'
-    button.replaceChildren(...cardContent(step, i, this.invalid === i))
+    button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
 
   link(i) {
-    return flowLink(this.steps[i].point, this.steps[i+1].point, i === this.selected || i+1 === this.selected)
+    const style = this.steps[i].connectors.line || this.style
+    return flowLink(this.steps[i], this.steps[i+1], style, i === this.selected || i+1 === this.selected)
   }
 
   lines() {
@@ -202,9 +324,9 @@ class Board {
     this.width = this.viewport.clientWidth
     this.height = this.viewport.clientHeight
     this.world.style.transform = 'translate(' + this.x + 'px,' + this.y + 'px) scale(' + this.zoom + ')'
-    const grid = 22 * (this.zoom < .55 ? this.zoom * 2 : this.zoom)
+    const grid = GRID * (!this.snap && this.zoom < .55 ? this.zoom * 2 : this.zoom)
     this.viewport.style.backgroundSize = grid + 'px ' + grid + 'px'
-    this.viewport.style.backgroundPosition = this.x + 'px ' + this.y + 'px'
+    this.viewport.style.backgroundPosition = (this.x-grid/2) + 'px ' + (this.y-grid/2) + 'px'
     id('percent').textContent = Math.round(this.zoom * 100) + '%'
   }
 
@@ -243,10 +365,25 @@ class Board {
     this.transform()
   }
 
-  position(i, x, y) {
+  dragPoint(index, raw, free) {
+    const guides = id('guides')
+    guides.replaceChildren()
+    if (free) return this.point(raw.x,raw.y,false)
+    if (!this.snap || this.steps.length < 3) return this.point(raw.x,raw.y)
+    const points = this.steps.filter((_,i) => index !== i).map(step => step.point)
+    const matches = ['x','y'].map(axis => equalSpacing(points, raw, axis, this.zoom))
+      .filter(Boolean).sort((a,b) => a.distance-b.distance)
+    if (!matches.length) return this.point(raw.x,raw.y)
+    const target = matches[0].point
+    for (const match of matches) {
+      if (match.point.x === target.x && match.point.y === target.y) guides.append(gapGuide(match,this.zoom))
+    }
+    return target
+  }
+
+  position(i, point) {
     this.custom = true
     this.fitted = false
-    const point = {x: clamp(Math.round(x), -1e6, 1e6), y: clamp(Math.round(y), -1e6, 1e6)}
     this.steps[i].point = point
     id('cards').children[i].style.transform = 'translate(' + point.x + 'px,' + point.y + 'px)'
     for (const neighbor of [i-1,i]) id('flow').children[neighbor]?.replaceWith(this.link(neighbor))
@@ -260,7 +397,8 @@ class Board {
     const i = Number(e.target.closest('.card')?.dataset.index)
     if (this.steps[i] && !this.pan) {
       const point = this.steps[i].point
-      this.position(i, point.x + dx, point.y + dy)
+      const unit = this.snap ? GRID/12 : 1
+      this.position(i, this.point(point.x + dx*unit, point.y + dy*unit))
       this.reveal(i)
       this.onLayout()
       return
@@ -277,6 +415,7 @@ class Board {
     this.viewport.setPointerCapture(e.pointerId)
     this.touches.set(e.pointerId, e)
     if (this.touches.size > 1) {
+      id('guides').replaceChildren()
       if (this.gesture?.moved && this.gesture.index >= 0) this.onLayout()
       this.gesture = null
       this.pinch = this.distance()
@@ -313,7 +452,10 @@ class Board {
     if (!g.moved && Math.hypot(dx, dy) < 4) return
     g.moved = true
     this.viewport.classList.add('moving')
-    if (g.index >= 0) return this.position(g.index, g.origin.x + dx / this.zoom, g.origin.y + dy / this.zoom)
+    if (g.index >= 0) {
+      const raw = {x:g.origin.x + dx / this.zoom, y:g.origin.y + dy / this.zoom}
+      return this.position(g.index, this.dragPoint(g.index,raw,e.altKey))
+    }
     this.x = g.origin.x + dx
     this.y = g.origin.y + dy
     this.fitted = false
@@ -321,6 +463,7 @@ class Board {
   }
 
   up(e, cancelled = false) {
+    id('guides').replaceChildren()
     this.touches.delete(e.pointerId)
     this.viewport.classList.remove('moving')
     const g = this.gesture

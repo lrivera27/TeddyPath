@@ -100,31 +100,110 @@ class ExportTests(unittest.TestCase):
     def _next(self, *args: str, blocked: bool = False) -> str:
         return self._command(self.runner, "next", str(self.run_dir), *args, blocked=blocked)
 
-    def test_linked_tasks_need_no_runner(self) -> None:
+    def test_loop_retries_the_pending_pass_and_returns_last_output(self) -> None:
+        self._copy({"name": "Repeat", "steps": [
+            {"instruction": "Choose a count", "output": "count"},
+            {"script": FORMAT, "inputs": ["count", "title"], "output": "summary",
+             "loop_from": 1, "passes": 2},
+            {"instruction": "Report", "inputs": ["summary"]},
+        ]})
+        self.assertIn("Choose a count", self._start("title=notes"))
+        self.assertIn("Choose a count", self._next("count=1"))
+        self.assertIn("count", self._next(blocked=True))
+        self.assertEqual(self._progress(2)["count"], "1")
+        self.assertIn("3 words in notes", self._next("count=3"))
+        self.assertIn("DONE", self._next())
+
+    def test_loop_preview_and_private_board_settings(self) -> None:
+        settings = [{"x": 22, "y": 0, "line": "hidden", "outgoing": "bottom"},
+                    {"x": 22, "y": 220, "incoming": "top"}]
+        saved = self.library.change("create", {
+            "name": "Review", "steps": [{"instruction": "Read", "passes": 2}, "Report"],
+            "snap": True, "lines": "straight", "layout": settings,
+        })
+        opened = Library(self.profile).change("inspect", saved)
+        self.assertEqual(opened["layout"], settings)
+        self.assertTrue(opened["snap"])
+        self.assertEqual(opened["lines"], "straight")
+        before = self.library.change("files", opened)
+        moved = self.library.change("layout", dict(opened, lines="hidden", snap=False))
+        self.assertEqual(before, self.library.change("files", moved))
+        with self.assertRaises(ValueError):
+            self.library.change("layout", dict(moved, lines="bad"))
+        preview = self.library.change("start", moved)
+        for card, visit in [(1, 1), (1, 2), (2, 1)]:
+            self.assertEqual((preview["card"], preview["visit"]), (card, visit))
+            preview = Library(self.profile).change("complete", preview)
+        self.assertEqual(preview["mode"], "done")
+
+    def test_loop_validation(self) -> None:
+        for invalid in ({"passes": True}, {"passes": 101}, {"passes": 2, "loop_from": 3},
+                        {"passes": 2, "loop_from": 1}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.library.change("create", {"name": "Invalid", "steps": [
+                    {"instruction": "First", "passes": 2}, {"instruction": "Last", **invalid}]})
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_refine_then_import_and_resave(self) -> None:
+        saved = self.library.change("create", {"name": "Count", "steps": [
+            {"brief": "Count words", "inputs": ["document"], "output": "count", "verify": POSITIVE}]})
+        folder = self.folder / "count"
+        brief = (folder / "REFINE.md").read_text(encoding="utf-8")
+        for expected in ("Count words", "scripts/step-1.py", "document", "count", "check-1.py"):
+            self.assertIn(expected, brief)
+        self.runner = folder / "scripts" / "run.py"
+        self.assertIn("step-1.py", self._start(f"document={self.document}", blocked=True))
+        self._progress(0)
+        with self.assertRaises(ValueError):
+            self.library.change("sync", saved)
+        script = self.runner.with_name("step-1.py")
+        script.write_bytes(COUNT.encode("utf-8"))
+        self.assertEqual(self._next(), "4\n")
+        extra = folder / "other.txt"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            self.library.change("sync", saved)
+        extra.unlink()
+        imported = self.library.change("sync", saved)
+        self.assertFalse(imported["pending"])
+        self.library.change("save", imported)
+        self.assertEqual(script.read_text(encoding="utf-8"), COUNT)
+        self.assertFalse((folder / "REFINE.md").exists())
+
+    def test_only_current_instruction_and_requested_values_are_shown(self) -> None:
         self._copy({"name": "Reading notes", "steps": [
             {"title": "Choose a book", "instruction": "Ask for a book.", "output": "book"},
             {"python": "Count its chapters.", "inputs": ["book"]}, "Summarize."
         ]})
-        self.assertEqual(sorted(p.name for p in self.copy.iterdir()), ["SKILL.md", "references"])
+        self.assertFalse((self.copy / "references").exists())
         entry = (self.copy / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("chapters", entry)
-        first = (self.copy / "references/step-1.md").read_text(encoding="utf-8")
-        self.assertIn("step-2.md", first)
-        self.assertIn("book", first)
-        second = (self.copy / "references/step-2.md").read_text(encoding="utf-8")
+        self.assertIn("scripts/run.py start", entry)
+        first = self._start()
+        self.assertIn("Choose a book", first)
+        self.assertNotIn("chapters", first)
+        second = self._next("book=Jane Eyre")
         self.assertIn("Write and run", second)
-        self.assertIn("step-3.md", second)
-        self.assertIn("final step", (self.copy / "references/step-3.md").read_text(encoding="utf-8"))
+        self.assertIn('book = "Jane Eyre"', second)
+        self.assertNotIn("Summarize.", second)
+        self.assertIn("@result=", second)
+        self.assertIn("@result=", self._next(blocked=True))
+        third = self._next("@result=38 chapters")
+        self.assertIn("Summarize.", third)
+        self.assertIn("38 chapters", third)
+        self.assertNotIn("Jane Eyre", third)
+        self.assertEqual(self._next(), "DONE\n")
 
-    def test_short_step_is_inline_but_long_instructions_still_use_references(self) -> None:
+    def test_short_and_long_instructions_stay_in_toml(self) -> None:
         draft = self.library.change("create", {"name": "Trail note", "steps": ["Summarize the walk."]})
         folder = self.folder / "trail-note"
-        self.assertEqual(list(folder.iterdir()), [folder / "SKILL.md"])
-        self.assertIn("Summarize the walk.", (folder / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual({p.name for p in folder.iterdir()}, {"SKILL.md", "skill.toml", "scripts"})
+        self.assertNotIn("Summarize the walk.", (folder / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("Summarize the walk.", (folder / "skill.toml").read_text(encoding="utf-8"))
         shutil.copytree(folder, self.folder / "copy")
         self.assertEqual(self.library.browse(self.location)["external"], ["copy"])
         self.library.change("save", dict(draft, steps=["Long instruction. " * 90]))
-        self.assertTrue((folder / "references/step-1.md").is_file())
+        self.assertIn("Long instruction", (folder / "skill.toml").read_text(encoding="utf-8"))
         self.assertNotIn("Long instruction", (folder / "SKILL.md").read_text(encoding="utf-8"))
 
     def test_previous_single_step_install_upgrades_without_replacing_external_edits(self) -> None:
@@ -148,7 +227,7 @@ class ExportTests(unittest.TestCase):
         step.write_text("Ask for notes.\n\n---\n\nThis is the final step.\n", encoding="utf-8", newline="\n")
         reopened.change("save", {"id": "old", "revision": "one"})
         self.assertFalse(step.exists())
-        self.assertIn("Ask for notes.", (folder / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("Ask for notes.", (folder / "skill.toml").read_text(encoding="utf-8"))
 
     def test_unfinished_draft_round_trips_but_cannot_be_previewed_or_installed(self) -> None:
         steps: list[object] = ["", {"script": "print(", "verify": ""}]
@@ -164,12 +243,14 @@ class ExportTests(unittest.TestCase):
         reopened.change("save", dict(draft, steps=["Read", "Report"]))
         self.assertTrue((self.folder / "new-skill/SKILL.md").exists())
 
-    def test_single_script_has_no_wrapper(self) -> None:
+    def test_single_script_returns_only_the_template(self) -> None:
         self._copy({"name": "Count words", "steps": [{"script": COUNT, "inputs": ["document"]}]})
         entry = (self.copy / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn('"scripts/step-1.py" "<document>"', entry)
+        self.assertIn('scripts/run.py start "document=<value>"', entry)
+        self.assertIn("stdout exactly", entry)
+        self.assertEqual(self._start(f"document={self.document}"), "4\n")
         self.assertNotIn(str(self.base), entry)
-        self.assertEqual({p.name for p in self.copy.rglob("*") if p.is_file()}, {"SKILL.md", "step-1.py"})
+        self.assertEqual({p.name for p in self.copy.rglob("*") if p.is_file()}, {"SKILL.md", "step-1.py", "skill.toml", "run.py"})
         script = self.copy / "scripts/step-1.py"
         self.assertEqual(script.read_text(encoding="utf-8"), COUNT)
         self.assertEqual(self._command(script, str(self.document)), "4\n")
@@ -180,18 +261,63 @@ class ExportTests(unittest.TestCase):
             {"script": COUNT, "inputs": ["book"], "output": "length"},
             {"instruction": "Report the length.", "inputs": ["length"]}
         ]})
-        self.assertFalse(self.runner.exists())
-        text = (self.copy / "references/step-2.md").read_text(encoding="utf-8")
-        self.assertIn('scripts/step-2.py" "<book>"', text)
-        self.assertIn("length", text)
-        self.assertEqual(self._command(self.copy / "scripts/step-2.py", str(self.document)), "4\n")
+        self.assertIn("Ask for the book.", self._start())
+        text = self._next(f"book={self.document}")
+        self.assertIn("Report the length.", text)
+        self.assertIn('length = "4"', text)
+        self.assertNotIn("step-2.py", text)
+        self.assertNotIn(str(self.document), text)
+
+    def test_fixed_template_preserves_stdout_bytes_after_verification(self) -> None:
+        source = "import sys\nsys.stdout.buffer.write(b'  A\\r\\nB\\n\\n  ')"
+        self._copy({"name": "Template", "steps": [{"script": source, "verify": "pass"}]})
+        process = subprocess.run([sys.executable, "-I", "-S", "-B", str(self.runner), "start",
+                                  "--directory", str(self.run_dir)], cwd=self.base, capture_output=True, timeout=10)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(process.stdout, b"  A\r\nB\n\n  ")
+        self.assertEqual(process.stderr, b"")
+
+    def test_bound_results_skip_unrelated_steps(self) -> None:
+        self._copy({"name": "Route", "steps": [
+            {"instruction": "Collect text", "output": "text"},
+            "Choose a style",
+            {"instruction": "Rewrite", "inputs": ["text"]},
+        ]})
+        self._start()
+        middle = self._next("text=private sentence")
+        self.assertNotIn("private sentence", middle)
+        self.assertNotIn("Rewrite", middle)
+        self.assertIn("private sentence", self._next())
+
+    def test_mixed_template_keeps_source_as_data_and_final_output_exact(self) -> None:
+        prompt = 'Pick a name.\nPreserve """quotes""" and \\n.'
+        source = 'import sys\nprint(sys.argv[1], end="")\n'
+        self._copy({"name": "Greeting", "steps": [
+            {"instruction": prompt, "output": "name"},
+            {"script": source, "inputs": ["name"]},
+        ]})
+        config = tomllib.loads((self.copy / "skill.toml").read_text(encoding="utf-8"))
+        self.assertEqual(config["steps"][0]["instruction"], prompt)
+        self.assertEqual(config["steps"][1]["source"], source)
+        self.assertIn("stdout exactly", (self.copy / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn(prompt, self._start())
+        self.assertEqual(self._next("name=  Zoë  "), "  Zoë  ")
+
+    def test_unnamed_answer_is_checked_before_handoff(self) -> None:
+        self._copy({"name": "Review", "steps": [
+            {"instruction": "Find a document", "verify": FILE_CHECK}, "Summarize the document.",
+        ]})
+        self.assertIn("@result=", self._start())
+        self.assertIn("Missing file", self._next("@result=missing", blocked=True))
+        self._progress(0)
+        self.assertIn("Summarize", self._next(f"@result={self.document}"))
 
     def test_chained_scripts_run_once_from_an_unrelated_directory(self) -> None:
         self._copy(self.data)
         before = {p: p.read_bytes() for p in self.copy.rglob("*") if p.is_file()}
         self.assertIn("document", self._start("title=Notes", blocked=True))
         self.assertFalse(self.state.exists())
-        self.assertIn("4 words in Café = Notes\nDONE", self._start(f"document={self.document}", "title=Café = Notes"))
+        self.assertEqual("4 words in Café = Notes\n", self._start(f"document={self.document}", "title=Café = Notes"))
         self.assertEqual(self._progress(2)["summary"], "4 words in Café = Notes")
         self.assertEqual(self._next(), "DONE\n")
         self.assertIn("exists", self._start(f"document={self.document}", "title=test", blocked=True).lower())
@@ -318,6 +444,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual({str(p.relative_to(installed).as_posix()): p.read_text(encoding="utf-8")
                           for p in installed.rglob("*") if p.is_file()}, contents)
         order = tomllib.loads(contents["skill.toml"])["steps"]
+        self.assertEqual(order[0]["source"], COUNT)
+        self.assertEqual(order[0]["check_source"], POSITIVE)
         self.assertEqual([s["execute"] for s in order], ["scripts/step-1.py", "scripts/step-2.py"])
         moved = self.library.change("layout", dict(saved, layout=layout[::-1], steps=["Ignored"]))
         reopened = Library(self.profile)
@@ -386,9 +514,9 @@ class ExportTests(unittest.TestCase):
                 continue
             path.unlink()
         self.library.change("save", replacement)
-        self.assertFalse((root / "scripts").exists())
-        self.assertIn("New instruction", (root / "SKILL.md").read_text(encoding="utf-8"))
-        self.assertEqual(list(root.iterdir()), [root / "SKILL.md"])
+        self.assertEqual(list((root / "scripts").iterdir()), [root / "scripts/run.py"])
+        self.assertIn("New instruction", (root / "skill.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("New instruction", (root / "SKILL.md").read_text(encoding="utf-8"))
 
     def test_editor_validates_before_writing_or_running_any_code(self) -> None:
         editor = Editor(self.profile)
