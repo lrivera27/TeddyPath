@@ -354,10 +354,8 @@ def _show(step: Step, state: State, previous: str, answer: str | None, directory
         print(name + " = " + json.dumps(state["values"][name], ensure_ascii=False))
     if not step.inputs and previous:
         print("Previous result = " + json.dumps(previous, ensure_ascii=False))
-    if answer:
-        print(f'When complete, append "{answer}=<value>" to next.')
-        return
-    print("When complete, call next.")
+    result = f' "{answer}=<value>"' if answer else ""
+    print(f'When complete, run: python -I -S -B -X utf8 scripts/run.py next "{directory}"{result}')
 
 
 def run(plan: Plan, file: Path, state: State, answer: str, starting: bool,

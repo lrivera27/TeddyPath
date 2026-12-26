@@ -281,12 +281,16 @@ class ExportTests(unittest.TestCase):
             {"script": COUNT, "inputs": ["book"], "output": "length"},
             {"instruction": "Report the length.", "inputs": ["length"]}
         ]})
-        self.assertIn("Ask for the book.", self._start())
+        first = self._start()
+        self.assertIn("Ask for the book.", first)
+        self.assertTrue(first.rstrip().endswith(f'next "{self.run_dir}" "book=<value>"'))
         text = self._next(f"book={self.document}")
         self.assertIn("Report the length.", text)
         self.assertIn('length = "4"', text)
         self.assertNotIn("step-2.py", text)
         self.assertNotIn(str(self.document), text)
+        self.assertTrue(text.rstrip().endswith(f'next "{self.run_dir}"'))
+        self.assertEqual(self._next(), "DONE\n")
 
     def test_fixed_template_preserves_stdout_bytes_after_verification(self) -> None:
         source = "import sys\nsys.stdout.buffer.write(b'  A\\r\\nB\\n\\n  ')"
