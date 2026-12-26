@@ -78,7 +78,8 @@ class ExportTests(unittest.TestCase):
     def _command(self, script: Path, *args: str, blocked: bool = False) -> str:
         process = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(script), *args],
-            cwd=self.base, env=dict(os.environ, PATH=""), capture_output=True, encoding="utf-8", timeout=10
+            cwd=self.base, env=dict(os.environ, PATH="", LOCALAPPDATA=str(self.base)),
+            capture_output=True, encoding="utf-8", timeout=10
         )
         if blocked:
             self.assertNotEqual(process.returncode, 0)
@@ -242,6 +243,25 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [])
         reopened.change("save", dict(draft, steps=["Read", "Report"]))
         self.assertTrue((self.folder / "new-skill/SKILL.md").exists())
+
+    def test_local_paths_follow_the_skill_folder_and_explicit_values_win(self) -> None:
+        self._copy({"name": "Count words", "steps": [{"script": COUNT, "inputs": ["document"]}]})
+        guide = (self.copy / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("scripts/run.py config", guide)
+        saved: dict[str, object] = json.loads(self._command(self.runner, "config", f"document={self.document}"))
+        self.assertEqual(saved["paths"], {"document": str(self.document)})
+        self.assertEqual(saved["missing"], [])
+        self.assertTrue(Path(str(saved["file"])).is_relative_to(self.base / "TeddyPath" / "paths"))
+        self.assertEqual(self._start(), "4\n")
+        other = self.base / "short.txt"
+        other.write_text("one", encoding="utf-8")
+        self.assertEqual(self._command(self.runner, "start", f"document={other}"), "1\n")
+        self.assertIn("Expected", self._command(self.runner, "config", "unknown=bad", blocked=True))
+        self.assertEqual(json.loads(self._command(self.runner, "config")), saved)
+        clone = shutil.copytree(self.copy, self.base / "Copy")
+        self.assertIn("document", self._command(clone / "scripts/run.py", "start", blocked=True))
+        self._command(self.runner, "config", "--clear")
+        self.assertIn("document", self._command(self.runner, "start", blocked=True))
 
     def test_single_script_returns_only_the_template(self) -> None:
         self._copy({"name": "Count words", "steps": [{"script": COUNT, "inputs": ["document"]}]})

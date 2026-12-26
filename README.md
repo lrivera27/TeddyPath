@@ -49,3 +49,49 @@ order. For example, the second step below consumes the first step's output.
   {"title": "Report", "instruction": "Summarize the decisions.", "inputs": ["decisions"]}
 ]
 ```
+
+## Automate repeated setup before showing the model its task
+
+Use a trusted Python file for repeatable work. Attach a check to keep the
+next instruction hidden until the result is usable. For example, from
+this checkout with a skills folder configured, run these commands once.
+
+```powershell
+python -m teddypath create "Start task" --draft --script examples/worktree/prepare.py --verify examples/worktree/verify.py --input repo --input branch --input worktrees --output worktree
+python -m teddypath append "Start task" --step "Inspect the requested change in this worktree." --input worktree
+```
+
+The skill bundles both files. From the saved `start-task` folder, save
+the repository and worktree paths once. Each run then needs only a branch.
+
+```powershell
+python -I -S -B -X utf8 scripts/run.py config "repo=C:\Projects\Sample" "worktrees=C:\Worktrees\Sample"
+python -I -S -B -X utf8 scripts/run.py start branch=task-5
+```
+
+This example requires Git and a clean checkout of `main`. It pulls
+`origin main` with `--ff-only` and creates a worktree at
+`C:\Worktrees\Sample\task-5`. The check confirms the path,
+repository, branch, commit and clean status. An existing matching worktree
+can be reused. The scripts leave conflicting worktrees intact.
+
+Each `--input` becomes one positional argument in order. The check receives
+the same arguments and the result on stdin. Only after both files exit
+successfully does the runner pass the path to the model. On failure, fix
+the issue and run `python -I -S -B -X utf8 scripts/run.py next "RUN_DIR"`
+with the printed run directory. The pending step runs again, so write
+scripts that can safely retry. Each script has a 30-second timeout.
+
+## Find saved paths
+
+Run `python -m teddypath config` from the checkout to locate the editor
+settings, selected skills folder and local paths directory. Inside a skill,
+`python scripts/run.py config` shows its exact settings file, saved paths
+and remaining inputs without starting the workflow. Only save paths for
+declared inputs. Relative paths become absolute when saved.
+
+Passing a value to `start` overrides the saved path for that run.
+Use `python scripts/run.py config --clear` to forget the folder's paths.
+Settings stay under the user's TeddyPath profile, outside the skill.
+Moving or copying the skill to another folder gives it separate settings.
+Save an older skill again in the updated editor to refresh its runner.

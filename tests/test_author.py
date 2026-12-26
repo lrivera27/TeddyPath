@@ -34,8 +34,11 @@ class AuthorTests(unittest.TestCase):
         return payload
 
     def test_create_append_and_retry(self) -> None:
+        self.assertIsNone(self._run("config")["root"])
         self.assertIn("configure", str(self._run("list", fails=True)))
         self._run("configure", str(self.folder))
+        self.assertEqual(self._run("config"), {"file": str(self.profile / "config.json"),
+                         "root": str(self.folder), "paths": str(self.profile / "paths")})
         created = self._run("create", "Read notes", "--description", "Review notes", "--step", "Read café")
         target = self.folder / "read-notes" / "skill.toml"
         original = target.read_bytes()
@@ -80,3 +83,32 @@ class AuthorTests(unittest.TestCase):
         self.assertIn("error", self._run("append", "Review", "--step", "Again", fails=True))
         self.assertEqual(script.read_text(encoding="utf-8"), "# external edit")
         self.assertEqual(len(Library(self.profile).skills[0]["steps"]), 2)
+
+    def test_script_check_gates_disclosure_and_retries_in_place(self) -> None:
+        self._run("configure", str(self.folder))
+        script = self.base / "prepare.py"
+        check = self.base / "check.py"
+        script.write_text("import sys\nprint(sys.argv[1])\n", encoding="utf-8")
+        check.write_text("from pathlib import Path\nimport sys\n"
+                         "if not Path(sys.stdin.read()).is_dir():\n    sys.exit('Missing directory')\n",
+                         encoding="utf-8")
+        self._run("create", "Setup", "--script", str(script), "--verify", str(check),
+                  "--input", "destination", "--output", "worktree")
+        self._run("append", "Setup", "--step", "Review changes", "--input", "worktree")
+        self._run("append", "Setup", "--step", "Write report")
+        script.unlink()
+        check.unlink()
+        run = self.base / "run"
+        run.mkdir()
+        target = self.base / "new worktree"
+        helper = [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(self.folder / "setup/scripts/run.py")]
+        blocked = subprocess.run([*helper, "start", "--directory", str(run), f"destination={target}"],
+                                 capture_output=True, encoding="utf-8")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("Missing directory", blocked.stderr)
+        self.assertNotIn("Review changes", blocked.stdout + blocked.stderr)
+        target.mkdir()
+        retry = subprocess.run([*helper, "next", str(run)], capture_output=True, encoding="utf-8", check=True)
+        self.assertIn("Review changes", retry.stdout)
+        self.assertIn("worktree = " + json.dumps(str(target), ensure_ascii=False), retry.stdout)
+        self.assertNotIn("Write report", retry.stdout)

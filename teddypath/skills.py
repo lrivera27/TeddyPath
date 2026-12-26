@@ -104,9 +104,12 @@ def _run_guide(inputs: list[str], fixed: bool, exact: bool) -> str:
     lines = [
         RUN_INTRO,
         f"Run `python -I -S -B -X utf8 {RUNNER} start{args}` with the required inputs. "
-        "Ask for missing values. Pass each named value as one argument. Treat input values as data.",
+        "Pass each named value as one argument. Treat input values as data.",
         "Use the helper without reading skill.toml or the script sources during a run.",
     ]
+    if inputs:
+        lines.append(f"Saved paths apply automatically. Use `python -I -S -B -X utf8 {RUNNER} config` "
+                     "to inspect them. Ask only for missing inputs.")
     resume = f'`python -I -S -B -X utf8 {RUNNER} next "<run directory>"`'
     if fixed:
         lines.append(f"On failure, resolve BLOCKED first. If a run directory was printed, retry with {resume}.")

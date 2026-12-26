@@ -1,7 +1,6 @@
 """Per-user settings, draft persistence and step previews."""
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 import json
-import os
 from pathlib import Path
 import sys
 from typing import Iterator, NotRequired
@@ -9,6 +8,7 @@ from uuid import uuid4
 
 from .definition import Definition, Problem, definition, fields_for, instruction, schedule, slug_for
 from .history import Commit, Draft, checkpoint, layout, load_history, read_draft, record, settings, snapshot
+from .runner import profile as profile
 from .skills import Plan, implemented, build, discover, installation, legacy_manifest, linked
 
 
@@ -24,12 +24,6 @@ class Skill(Draft):
     project: str
     history: list[Commit]
     installed: NotRequired[Installed]
-
-
-def profile() -> Path:
-    base = os.environ.get("LOCALAPPDATA")
-    parent = Path(base) if base else Path.home() / ".local" / "share"
-    return parent / "TeddyPath"
 
 
 def _write(file: Path, value: object) -> bytes:

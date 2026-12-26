@@ -3,6 +3,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,22 @@ from typing import Final, TypedDict
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 SCRIPT_TIMEOUT_SECONDS: Final = 30
+
+
+def profile() -> Path:
+    base = os.environ.get("LOCALAPPDATA")
+    parent = Path(base) if base else Path.home() / ".local" / "share"
+    return parent / "TeddyPath"
+
+
+def paths_directory() -> Path:
+    return profile() / "paths"
+
+
+def _config_file() -> Path:
+    folder = os.path.normcase(str(ROOT))
+    key = hashlib.sha256(folder.encode("utf-8")).hexdigest()
+    return paths_directory() / f"{key}.json"
 
 
 @dataclass(frozen=True)
@@ -226,6 +243,42 @@ def _arguments(pairs: list[str], allowed: set[str]) -> dict[str, str]:
     return values
 
 
+def _paths(plan: Plan) -> dict[str, str]:
+    file = _config_file()
+    if not file.exists():
+        return {}
+    data: object = json.loads(file.read_bytes())
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected named paths in {file}.")
+    paths: dict[str, str] = {}
+    for name in plan.inputs:
+        if name not in data:
+            continue
+        value: object = data[name]
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise ValueError(f"Expected an absolute path for {name} in {file}.")
+        paths[name] = value
+    return paths
+
+
+def _configure(plan: Plan, pairs: list[str], clear: bool) -> None:
+    file = _config_file()
+    if clear and pairs:
+        raise ValueError("Use --clear without path assignments.")
+    if clear:
+        file.unlink(missing_ok=True)
+    paths = _paths(plan)
+    if pairs:
+        changes = _arguments(pairs, set(plan.inputs))
+        paths.update({name: os.path.abspath(value) for name, value in changes.items()})
+        file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tempfile.TemporaryDirectory(dir=file.parent) as temp:
+            update = Path(temp) / "paths.json"
+            update.write_text(json.dumps(paths, indent=2), encoding="utf-8")
+            update.replace(file)
+    print(json.dumps({"file": str(file), "paths": paths, "missing": [n for n in plan.inputs if n not in paths]}))
+
+
 def _state_file(directory: Path) -> Path:
     file = directory.resolve() / "state.json"
     if file.is_relative_to(ROOT) or file.is_symlink():
@@ -234,7 +287,8 @@ def _state_file(directory: Path) -> Path:
 
 
 def _start(plan: Plan, directory: Path | None, pairs: list[str]) -> tuple[Path, State]:
-    values = _arguments(pairs, set(plan.inputs))
+    supplied = _arguments(pairs, set(plan.inputs))
+    values = {**_paths(plan), **supplied} if len(supplied) < len(plan.inputs) else supplied
     missing = [name for name in plan.inputs if name not in values]
     if missing:
         raise ValueError("Retry start with " + " ".join(f'"{name}=<value>"' for name in missing))
@@ -333,6 +387,9 @@ def run(plan: Plan, file: Path, state: State, answer: str, starting: bool,
 def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
+    config = commands.add_parser("config", help="Show or save local input paths for this skill folder.")
+    config.add_argument("--clear", action="store_true", help="Forget this folder's saved paths.")
+    config.add_argument("values", nargs="*", metavar="name=path")
     start = commands.add_parser("start")
     start.add_argument("--directory", type=Path)
     start.add_argument("values", nargs="*")
@@ -342,6 +399,9 @@ def main() -> None:
     args = parser.parse_args()
     try:
         plan = _plan()
+        if args.action == "config":
+            _configure(plan, args.values, args.clear)
+            return
         answer = ""
         if args.action == "start":
             file, state = _start(plan, args.directory, args.values)
