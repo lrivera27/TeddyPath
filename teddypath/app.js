@@ -1,5 +1,8 @@
 const id = name => document.getElementById(name)
 const paths = {
+  sidebar:'M3 4h18v16H3zM10 4v16', left:'m15 6-6 6 6 6',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+  wrap:'M3 5h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 17h4',
   update:'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
   history:'M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6M12 7v5l3 2',
   moon:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',
@@ -818,23 +821,6 @@ function returnToEditor() {
   perform(async () => openSkill(await send('edit', identity())))
 }
 onClick('return-editor', returnToEditor)
-onClick('show-files', () => perform(async () => {
-  const plan = await send('files', identity())
-  function showFile(path) {
-    id('file-text').textContent = plan.contents[path]
-    id('file-text').scrollTop = 0
-    for (const item of id('file-tree').children) item.setAttribute('aria-pressed', item.textContent === path)
-  }
-  const items = plan.files.map(path => {
-    const button = el('button', '', path)
-    button.prepend(icon(path.endsWith('.py') ? 'script' : 'file'))
-    button.onclick = () => showFile(path)
-    return button
-  })
-  id('file-tree').replaceChildren(...items)
-  showFile('SKILL.md')
-  id('files-dialog').showModal()
-}))
 
 function releaseSpace() {
   board.space = false

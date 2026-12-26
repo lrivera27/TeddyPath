@@ -12,7 +12,7 @@ MAX_APP_BYTES: Final = 16 * 1024 * 1024
 REQUIRED: Final = {ENTRY, *(f"teddypath/{name}" for name in (
     "__init__.py", "editor.py", "definition.py", "library.py", "skills.py", "window.py", "runner.py",
     "history.py", "package.py", "releases.py", "updates.py", "index.html", "app.css", "app.js",
-    "icon.png", "board.js", "history.js", "updates.js",
+    "icon.png", "board.js", "history.js", "updates.js", "files.css", "files.js",
 ))}
 
 

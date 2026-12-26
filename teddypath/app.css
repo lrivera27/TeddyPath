@@ -259,17 +259,12 @@ dialog header { margin-bottom:17px }
 dialog footer { margin-top:22px; justify-content:flex-end }
 dialog p { color:var(--muted); margin:12px 0 20px }
 dialog h2 { font-size:19px }
-#code-dialog,#files-dialog { width:min(1040px,94vw); height:min(755px,88vh); padding:0 }
-#code-dialog[open],#files-dialog[open] { display:flex; flex-direction:column }
-#code-dialog header,#files-dialog header { margin:0; padding:16px 21px; border-bottom:1px solid var(--line) }
+#code-dialog { width:min(1040px,94vw); height:min(755px,88vh); padding:0 }
+#code-dialog[open] { display:flex; flex-direction:column }
+#code-dialog header { margin:0; padding:16px 21px; border-bottom:1px solid var(--line) }
 #code-text { resize:none; flex:1; font-size:14px; border:none; border-radius:0; padding:20px 24px }
 #code-dialog footer { margin:0; padding:16px 22px; border-top:1px solid var(--line) }
 #code-dialog .hint { margin:0 }
-.files-body { display:flex; flex:1; min-height:0 }
-#file-tree { width:235px; overflow:auto; padding:14px; border-right:1px solid var(--line) }
-#file-tree button { padding:0 9px; width:100%; justify-content:flex-start; font-size:13px; font-weight:520 }
-#file-tree button[aria-pressed=true] { color:var(--deep); background:var(--lilac) }
-#file-text { flex:1; overflow:auto; padding:24px; line-height:1.7; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; background:#f9fafe }
 #help-dialog dl { display:grid; grid-template-columns:1fr auto; gap:12px 16px; margin:20px 0 }
 #help-dialog dd { text-align:right; margin:0; font-weight:580 }
 #help-dialog p { margin-bottom:0 }
@@ -311,10 +306,7 @@ body:has(#message:not([hidden])) .board-hint { visibility:hidden }
   #editor:has(#inspector:not([hidden])) .workspace { margin-right:0 }
   #editor:has(#inspector:not([hidden])) .floating,#editor:has(#inspector:not([hidden])) .plan-tools { display:none }
   #inspector { box-shadow:-8px 0 24px #20264612 }
-  #file-tree { width:185px; padding:7px }
-  #file-tree button { font-size:12px }
-  #file-tree svg,.code-bar button .icon:not([data-expand] .icon) { display:none }
-  #file-text { padding:15px }
+  .code-bar button .icon:not([data-expand] .icon) { display:none }
   .welcome { padding:30px 16px; width:92% }
 }
 @media (max-width:510px) {
@@ -323,9 +315,6 @@ body:has(#message:not([hidden])) .board-hint { visibility:hidden }
   #name-crumb { font-size:13px }
   #code-dialog .hint { display:none }
   #code-text { font-size:12px }
-  .files-body { flex-direction:column }
-  #file-tree { width:100%; display:flex; max-height:60px; overflow:auto; border-bottom:1px solid var(--line) }
-  #file-tree button { width:auto }
 }
 @media (prefers-reduced-motion:reduce) { * { transition:none!important } }
 select {
@@ -404,7 +393,7 @@ pre.version-text { background:var(--soft); padding:10px; border-radius:6px; font
   background-color:var(--surface); border-color:var(--line)
 }
 [data-theme=dark] :is(.paper,#viewport,#empty) { background-color:var(--canvas); background-image:radial-gradient(#394156 1px,transparent 1.1px) }
-[data-theme=dark] :is(#empty p,#file-text,input,textarea,select,.code,.segments) { background:var(--canvas); border-color:var(--line); color:var(--ink) }
+[data-theme=dark] :is(#empty p,input,textarea,select,.code,.segments) { background:var(--canvas); border-color:var(--line); color:var(--ink) }
 [data-theme=dark] :is(.section-title,#inspector header,.library-item .path) { border-color:var(--line) }
 [data-theme=dark] :is(button:enabled:hover,.segments button[aria-pressed=true],#skill-count,.tag) { background-color:var(--hover); color:var(--ink) }
 [data-theme=dark] :is(.card.selected,.library-item:hover,.card:hover) { border-color:var(--accent) }

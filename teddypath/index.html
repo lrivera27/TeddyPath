@@ -6,6 +6,7 @@
 <title>TeddyPath</title>
 <link rel="icon" type="image/png" href="data:image/png;base64,{{icon}}">
 <style>/* app.css */</style>
+<style>/* files.css */</style>
 </head>
 <body data-page="setup">
 <header class="app-bar">
@@ -234,9 +235,29 @@
   </article>
 </main>
 
-<dialog id="files-dialog">
-  <header class="row"><h2 class="grow">Skill files</h2><button class="square" data-icon="close" data-dismiss aria-label="Close files"></button></header>
-  <div class="files-body"><div id="file-tree"></div><pre id="file-text" tabindex="0"></pre></div>
+<dialog id="files-dialog" aria-label="Skill files">
+  <aside id="file-list" aria-label="Skill files">
+    <h2 class="row">Files <span id="file-count"></span></h2>
+    <label class="row" data-icon="search">
+      <input id="file-filter" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off" spellcheck="false">
+      <kbd>/</kbd>
+    </label>
+    <div id="file-tree"></div>
+  </aside>
+  <section id="file-reader" aria-labelledby="file-path">
+    <div class="row file-bar">
+      <button id="file-toggle" data-icon="sidebar" aria-controls="file-list" aria-label="Toggle files" title="Toggle files (B)"></button>
+      <button id="file-prev" data-icon="left" aria-label="Previous file" title="Previous file (←)"></button>
+      <button id="file-next" data-icon="right" aria-label="Next file" title="Next file (→)"></button>
+      <div id="file-path" class="grow"></div>
+      <button data-icon="close" data-dismiss aria-label="Close files" title="Close files (Esc)"></button>
+    </div>
+    <div class="row file-meta">
+      <span id="file-info" class="grow"></span>
+      <button id="file-wrap" data-icon="wrap" aria-pressed="false" title="Wrap long lines (W)">Wrap</button>
+    </div>
+    <div id="file-text" tabindex="0" role="region" aria-label="File contents"></div>
+  </section>
 </dialog>
 <dialog id="update-dialog" aria-labelledby="update-heading">
   <header class="row">
@@ -312,6 +333,7 @@
 <div id="message" role="status" hidden><span></span><button class="square" data-icon="close" aria-label="Dismiss message"></button></div>
 <script>/* board.js */</script>
 <script>/* app.js */</script>
+<script>/* files.js */</script>
 <script>/* history.js */</script>
 <script>/* updates.js */</script>
 </body>
