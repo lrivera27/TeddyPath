@@ -3,12 +3,15 @@ import re
 from typing import Final, TypedDict
 import unicodedata
 
-from ..runner import MAX_PASSES, visits
+from ..runner import MAX_PASSES, routing, timeout_seconds, visits
 
 
 MAX_STEPS: Final = 50
 MAX_SCRIPT_BYTES: Final = 65_536
-STEP_FIELDS: Final = {"instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from"}
+STEP_FIELDS: Final = {
+    "instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from",
+    "id", "next_step", "routes", "timeout_seconds", "modules",
+}
 
 
 class Fields(TypedDict, total=False):
@@ -22,6 +25,11 @@ class Fields(TypedDict, total=False):
     inputs: list[str]
     output: str
     verify: str
+    id: str
+    next_step: str
+    routes: dict[str, str]
+    timeout_seconds: int
+    modules: dict[str, str]
 
 
 # Keep the original plain instruction and {"python": task} drafts intact.
@@ -89,6 +97,31 @@ def _binding(value: object, field: str, number: int) -> str:
     return value.strip()
 
 
+def _options(entry: dict[str, object], number: int) -> Fields:
+    fields: Fields = {}
+    try:
+        route = routing(entry)
+    except ValueError as error:
+        raise Problem(str(error), "routes", number) from error
+    try:
+        if "timeout_seconds" in entry:
+            fields["timeout_seconds"] = timeout_seconds(entry["timeout_seconds"])
+    except ValueError as error:
+        raise Problem(str(error), "timeout_seconds", number) from error
+    if route.label:
+        fields["id"] = route.label
+    if route.jump:
+        fields["next_step"] = route.jump
+    if route.routes:
+        fields["routes"] = route.routes
+    modules = entry.get("modules", {})
+    if not isinstance(modules, dict) or not all(isinstance(name, str) for name in modules):
+        raise Problem("Supply named Python modules.", "modules", number)
+    if modules:
+        fields["modules"] = {name: _source(source, "modules", number) for name, source in modules.items()}
+    return fields
+
+
 def _step(entry: object, number: int) -> Step:
     if isinstance(entry, str):
         return _text(entry, 4000, "instruction", number)
@@ -97,7 +130,7 @@ def _step(entry: object, number: int) -> Step:
     if len(entry.keys() & {"instruction", "python", "script", "brief"}) != 1:
         raise Problem("Choose one step type.", "instruction", number)
 
-    fields: Fields = {}
+    fields = _options(entry, number)
     if "instruction" in entry:
         fields["instruction"] = _text(entry["instruction"], 4000, "instruction", number)
     if "python" in entry:

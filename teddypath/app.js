@@ -281,7 +281,9 @@ onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('C
 function editable(step) {
   if (typeof step === 'string') step = {instruction:step}
   const kind = 'script' in step || 'brief' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
-  return {kind, title:step.title || '', text:step.instruction || step.python || '',
+  return {stepId:step.id || '', next_step:step.next_step || '', routes:Object.entries(step.routes || {}),
+          modules:{...step.modules}, timeout_seconds:step.timeout_seconds ?? '',
+          kind, title:step.title || '', text:step.instruction || step.python || '',
           brief:step.brief || '', describe:!('script' in step), passes:step.passes ?? 2, connectors:{},
           script:step.script || '', verify:step.verify ?? null, inputs:(step.inputs || []).join(', '),
           output:step.output || ''}
@@ -292,6 +294,14 @@ function inputNames(step) {
 function serialize(step) {
   const result = step.kind === 'script' && step.describe ? {brief:step.brief} :
     {[step.kind]:step.kind === 'script' ? step.script : step.text}
+  if (step.stepId) result.id = step.stepId
+  if (step.next_step) result.next_step = step.next_step
+  if (step.routes.length) {
+    result.routes = Object.fromEntries(step.routes)
+    if (Object.keys(result.routes).length !== step.routes.length) result.routes[''] = ''
+  }
+  if (Object.keys(step.modules).length) result.modules = step.modules
+  if (step.timeout_seconds !== '') result.timeout_seconds = Number(step.timeout_seconds)
   if (step.loopStart) {
     result.loop_from = state.steps.indexOf(step.loopStart) + 1
     result.passes = step.passes
@@ -484,6 +494,12 @@ function focusBody() {
 }
 
 function stepSettings(step, index) {
+  id('step-id').value = step.stepId
+  id('timeout_seconds').value = step.timeout_seconds
+  id('routing-settings').open = Boolean(step.next_step || step.routes.length)
+  id('runtime-settings').open = Boolean(step.timeout_seconds || Object.keys(step.modules).length)
+  routeSettings()
+  moduleSettings()
   id('loop-settings').open = Boolean(step.loopStart)
   id('loop_from').replaceChildren(new Option('Off', ''), ...state.steps.slice(0,index+1).map((s,i) =>
     new Option(i === index ? 'This step only' : 'From ' + (i+1) + ' · ' + stepName(s,i).slice(0,32), i)))
@@ -495,6 +511,106 @@ function stepSettings(step, index) {
   id('from-card').hidden = index === state.steps.length - 1
   for (const key of ['incoming','outgoing','line']) id(key).value = step.connectors[key] || ''
   lineLabel()
+}
+
+function destinations(select, value, prompt) {
+  const names = new Set(state.steps.map(s => s.stepId).filter(Boolean))
+  names.add('END')
+  if (value) names.add(value)
+  select.replaceChildren(new Option(prompt, ''), ...Array.from(names, name =>
+    new Option(name === 'END' ? 'Finish' : name, name)))
+  select.value = value
+}
+
+function routeSettings() {
+  const step = current()
+  destinations(id('next_step'), step.next_step, step.routes.length ? 'By result' : 'Next in order')
+  id('next_step').disabled = !!step.routes.length
+  id('route-label').textContent = step.routes.length ? 'By result' : step.next_step || 'In order'
+  id('routes').replaceChildren(...step.routes.map((pair, i) => {
+    const row = el('div', 'row')
+    const key = el('input')
+    key.placeholder = 'Result'
+    key.setAttribute('aria-label', 'Result ' + (i+1))
+    key.value = pair[0]
+    key.oninput = () => { pair[0] = key.value; markChanged() }
+    const target = el('select')
+    target.setAttribute('aria-label', 'Destination ' + (i+1))
+    destinations(target, pair[1], 'Choose step')
+    target.onchange = () => { pair[1] = target.value; board.lines(); markChanged() }
+    const remove = el('button', 'link', 'Remove')
+    remove.onclick = () => { step.routes.splice(i,1); updateRoutes() }
+    row.append(key, target, remove)
+    return row
+  }))
+}
+
+function updateRoutes() {
+  routeSettings()
+  board.lines()
+  markChanged()
+}
+
+id('step-id').oninput = e => {
+  current().stepId = e.target.value.trim()
+  updateRoutes()
+}
+id('next_step').onchange = e => {
+  current().next_step = e.target.value
+  updateRoutes()
+}
+onClick('add-route', () => {
+  current().routes.push(['', current().next_step])
+  current().next_step = ''
+  updateRoutes()
+})
+id('timeout_seconds').oninput = e => {
+  current().timeout_seconds = e.target.value
+  markChanged()
+}
+
+function moduleSettings() {
+  const modules = current().modules
+  const names = Object.keys(modules)
+  id('module-count').textContent = names.length ? names.length + ' shared' : ''
+  id('modules').replaceChildren(...names.map(name => {
+    const item = el('details')
+    const code = el('textarea', 'code')
+    code.rows = 6
+    code.value = modules[name]
+    code.setAttribute('aria-label', name + '.py')
+    code.oninput = () => { modules[name] = code.value; markChanged() }
+    const remove = el('button', 'link', 'Remove module')
+    remove.onclick = () => {
+      if (!confirm('Remove shared/' + name + '.py from this skill?')) return
+      delete modules[name]
+      moduleSettings()
+      markChanged()
+    }
+    item.append(el('summary', '', 'shared/' + name + '.py'), code, remove)
+    return item
+  }))
+}
+
+id('module-files').onchange = async e => {
+  const step = current()
+  const files = Array.from(e.target.files)
+  e.target.value = ''
+  for (const file of files) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,47}\.py$/.test(file.name) || file.size > 65536)
+      return notify('Choose a Python module such as git.py up to 64 KiB.', true)
+    const name = file.name.slice(0,-3)
+    if (Object.hasOwn(step.modules, name) && !confirm('Replace ' + file.name + '?')) continue
+    try {
+      const code = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer())
+      if (step !== current()) return
+      step.modules = {...step.modules, [name]:code}
+      moduleSettings()
+      markChanged()
+    } catch {
+      return notify('Choose a UTF-8 Python file.', true)
+    }
+  }
 }
 
 function loopLabel() {
@@ -816,11 +932,18 @@ function preview() {
     details.append(el('summary', '', 'Python check'), el('pre', '', state.verify))
     check.append(details)
   }
-  const exact = (state.script || state.brief) && state.step === state.count
+  const choice = el('select')
+  if (state.routes && Object.keys(state.routes).length) {
+    choice.setAttribute('aria-label', 'Simulate script result')
+    for (const [key, target] of Object.entries(state.routes)) choice.add(new Option(key + ' → ' + target, key))
+    content.append(el('p', 'hint', 'Simulate script result'), choice)
+  }
+  if (state.next_step) content.append(el('p', 'hint', 'Continue to ' + state.next_step))
+  const exact = !state.routes && (state.script || state.brief) && state.step === state.count
   id('preview-note').textContent = exact ? 'The helper returns this script’s output exactly. Preview does not run code.' :
     'Walkthrough only. Scripts and checks do not run here.'
-  id('next').replaceChildren(done ? 'Back to editor' : state.step === state.count ? 'Finish preview' : 'Next step', icon('arrow'))
-  id('next').onclick = done ? returnToEditor : () => perform(async () => openSkill(await send('complete', identity())))
+  id('next').replaceChildren(done ? 'Back to editor' : !state.routes && state.step === state.count ? 'Finish preview' : 'Next step', icon('arrow'))
+  id('next').onclick = done ? returnToEditor : () => perform(async () => openSkill(await send('complete', {...identity(), result:choice.value})))
 }
 
 function returnToEditor() {

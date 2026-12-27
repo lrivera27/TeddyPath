@@ -44,7 +44,10 @@ class PlanSkillUseCase:
         fixed = all("script" in step or "brief" in step for step in steps)
         exact = "script" in steps[-1] or "brief" in steps[-1]
         kind = "Fixed script" if fixed else "Guided workflow"
-        guide = run_guide(inputs, fixed, exact)
+        routed = any("routes" in step or "next_step" in step for step in steps)
+        guide = run_guide(inputs, fixed, exact and not routed)
+        if routed:
+            guide += "\nIf a branch ends with script output, return its stdout exactly, including whitespace."
         bundle: dict[str, bytes] = {}
 
         if any("brief" in step for step in steps):

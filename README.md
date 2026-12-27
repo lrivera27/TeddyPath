@@ -86,8 +86,47 @@ the same arguments and the result on stdin. Only after both files exit
 successfully does the runner pass the path to the model. On failure, fix
 the issue and run `python -I -S -B -X utf8 scripts/run.py next "RUN_DIR"`
 with the printed run directory. The pending step runs again, so write
-scripts that can safely retry. TeddyPath waits for scripts and checks
-to finish without a time limit. Interrupt the runner to stop a stuck step.
+scripts that can safely retry. Scripts and checks have no timeout by default.
+Set **Python settings → Timeout** on a step to limit each process separately
+to 1–86,400 seconds. The JSON field is `timeout_seconds`.
+
+## Choose the next step from a script result
+
+In **Routing**, give each destination a step ID. On the deciding Python
+step, add one result route per possible answer. For an unconditional jump,
+choose **After success**. Unconfigured steps continue in order. Choose
+**Finish** to end early. Preview lets you select a simulated result.
+
+For example, save this JSON as `review.json` and pass it to
+`python -m teddypath create "Review" --steps-file review.json`.
+
+```json
+[
+  {"id":"ask", "instruction":"Ask for change, drop or go.", "output":"decision"},
+  {"script":"import sys\nfrom shared.decision import normalize\nprint(normalize(sys.argv[1]))",
+   "inputs":["decision"], "timeout_seconds":15,
+   "modules":{"decision":"def normalize(value: str) -> str:\n    return value.strip().lower()"},
+   "routes":{"change":"revise", "drop":"END", "go":"implement"}},
+  {"id":"revise", "instruction":"Revise the plan.", "next_step":"ask"},
+  {"id":"implement", "instruction":"Implement the approved plan."}
+]
+```
+
+The runner matches stripped stdout after the check passes. An unknown
+answer leaves the script pending. Each input produced by another step must
+be available on every path to its consumer. Use either routes or fixed
+loops in one skill. After 100 automatic transitions in a routed skill,
+use `next` to continue from the saved step.
+
+Add trusted .py files under **Python settings** on any card. Each file
+belongs to that card and is available to all scripts and checks under
+`scripts/shared/`. Use absolute imports such as `from shared.git import status`.
+Only bundled helpers and the standard library are supported.
+
+New runs can resume after changes to titles or instruction wording.
+Keep step IDs stable. Changes to routes, bindings, timeouts or bundled
+source in the plan require a fresh run. Older checkpoints need their
+original skill.toml until first advanced by the new runner.
 
 ## Keep script state for one run
 
@@ -107,6 +146,28 @@ attempts.write_text(str(count + 1), encoding="utf-8")
 Files persist across steps, loops, failed checks and retries. Use a fresh
 directory for each `start --directory`. Leave the runner's `state.json`
 alone. Delete the run directory when you no longer need its files or progress.
+
+## Manage local runs
+
+From the generated skill folder, use these commands in another terminal.
+
+```text
+python -I -S -B scripts/run.py history
+python -I -S -B scripts/run.py cancel "RUN_DIR"
+python -I -S -B scripts/run.py clean "RUN_DIR" --yes
+```
+
+History lists run folders, UTC update times and pending step numbers
+(`null` means complete). The local index under TeddyPath’s profile
+stores folder paths and run IDs. State and script files are plaintext.
+Avoid sensitive inputs. Cancel stops the active Python script or check.
+It cannot undo side effects or guarantee termination of subprocesses
+launched by that script. Inspect the pending step before retrying.
+
+Clean permanently removes a registered run’s `state.json`, its entire
+`script-state` tree and its index entry. Other files in the run folder
+stay in place. Active runs must stop first. Re-save existing skills to
+bundle the new runner. History covers runs started with that runner.
 
 ## Find saved paths
 

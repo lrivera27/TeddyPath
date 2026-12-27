@@ -167,6 +167,25 @@
           <p class="hint">Python 3.11, standard library only. Read <code>sys.argv[1:]</code> and print the result to stdout.</p>
           <p class="hint">Scripts and checks can share files across steps and retries in <code>os.environ["TEDDYPATH_STATE_DIR"]</code>. Each run gets its own folder.</p>
         </div>
+        <details class="setting" id="routing-settings">
+          <summary><span data-icon="line">Routing</span><span id="route-label">In order</span></summary>
+          <label for="step-id">Step ID</label>
+          <input id="step-id" placeholder="e.g. review" maxlength="48" autocomplete="off">
+          <label for="next_step">After success</label>
+          <select id="next_step"></select>
+          <div id="routes"></div>
+          <button id="add-route" class="link" data-icon="plus">Add result route</button>
+          <p class="hint">Give destinations an ID first. Match a script’s printed result to a destination. Unmatched results pause the run. Use routing or fixed loops per skill.</p>
+        </details>
+        <details class="setting" id="runtime-settings">
+          <summary><span data-icon="python">Python settings</span><span id="module-count"></span></summary>
+          <label for="timeout_seconds">Timeout per script or check (seconds)</label>
+          <input id="timeout_seconds" type="number" min="1" max="86400" placeholder="Unlimited">
+          <div id="modules"></div>
+          <label for="module-files">Add shared Python files</label>
+          <input type="file" multiple id="module-files" accept=".py">
+          <p class="hint">Import git.py once on this step. Any script or check can then use <code>from shared.git import status</code>. Removing this card also removes its files.</p>
+        </details>
         <details class="setting" id="loop-settings">
           <summary><span data-icon="loop">Loop</span><span id="loop-label">Off</span></summary>
           <label for="loop_from">Repeat through this step</label>

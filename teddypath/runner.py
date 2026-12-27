@@ -1,22 +1,32 @@
 """Sequence a trusted skill's ordinary Python scripts with Python 3.11+."""
 import argparse
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 from io import TextIOWrapper
 import json
 import logging
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
-from typing import Final, Generic, TypeAlias, TypedDict, TypeVar
+from typing import Final, Generic, Iterator, NotRequired, TypeAlias, TypedDict, TypeVar
+from uuid import uuid4
 
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 SCRIPT_STATE: Final = "script-state"
 MAX_PASSES: Final = 100
+MAX_AUTO_STEPS: Final = 100
+CANCEL_POLL_SECONDS: Final = 0.2
+MAX_TIMEOUT_SECONDS: Final = 86_400
+IDENTIFIER: Final = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,47}")
 
 # A copied runner has no TeddyPath package to import these contracts from.
 _Output = TypeVar("_Output", covariant=True)
@@ -43,6 +53,65 @@ class Step:
     instruction: str | None
     execute: str | None
     verify: str | None
+    routing: "Routing"
+    shared: bool
+    timeout: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Routing:
+    label: str = ""
+    jump: str = ""
+    routes: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    following: int
+    choices: dict[str, int] = field(default_factory=dict)
+
+
+def routing(data: object) -> Routing:
+    if not isinstance(data, dict):
+        raise ValueError("Expected step settings.")
+    label: object = data.get("id", "")
+    jump: object = data.get("next_step", "")
+    routes: object = data.get("routes", {})
+    if not isinstance(label, str) or label == "END" or label and not IDENTIFIER.fullmatch(label):
+        raise ValueError("Use a step ID like review. END is reserved.")
+    if not isinstance(jump, str) or not isinstance(routes, dict) or jump and routes:
+        raise ValueError("Choose either a next step or result routes.")
+    for key, target in routes.items():
+        if not isinstance(key, str) or not key.strip() or key != key.strip() or not isinstance(target, str):
+            raise ValueError("Use nonempty result names and step IDs.")
+    return Routing(label, jump, dict(routes))
+
+
+def timeout_seconds(value: object) -> int:
+    if type(value) is not int or not 1 <= value <= MAX_TIMEOUT_SECONDS:
+        raise ValueError(f"Use a timeout of 1–{MAX_TIMEOUT_SECONDS} seconds.")
+    return value
+
+
+def transitions(settings: list[Routing], repeated: bool) -> list[Transition]:
+    labels = {"END": len(settings)}
+    for index, item in enumerate(settings):
+        if not item.label:
+            continue
+        if item.label in labels:
+            raise ValueError(f"Duplicate step ID: {item.label}.")
+        labels[item.label] = index
+
+    result: list[Transition] = []
+    for index, item in enumerate(settings):
+        if repeated and (item.routes or item.jump):
+            raise ValueError("Use routes or fixed loops in a skill, not both.")
+        unknown = (set(item.routes.values()) | ({item.jump} if item.jump else set())) - labels.keys()
+        if unknown:
+            raise ValueError(f"Unknown step ID at step {index+1}: {sorted(unknown)[0]}.")
+        choices = {key: labels[target] for key, target in item.routes.items()}
+        result.append(Transition(labels.get(item.jump, index + 1), choices))
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +119,8 @@ class Plan:
     identity: str
     inputs: tuple[str, ...]
     steps: tuple[Step, ...]
+    links: tuple[Transition, ...]
+    legacy: str
 
 
 def visits(loops: list[tuple[int, int]]) -> list[int]:
@@ -84,16 +155,30 @@ class ReadPlanUseCase:
         try:
             scheduled = self._schedule(steps)
             inputs = self._names(data.get("inputs", []))
+            links = self._links(scheduled, len(steps))
+            identity = self._identity(data, steps)
         except ValueError as error:
             return Failure(str(error))
 
-        identity = hashlib.sha256(raw).hexdigest()
-        return Success(Plan(identity, inputs, scheduled))
+        return Success(Plan(identity, inputs, scheduled, tuple(links), hashlib.sha256(raw).hexdigest()))
+
+    def _links(self, steps: tuple[Step, ...], count: int) -> list[Transition]:
+        if count != len(steps) and all(not step.routing.jump and not step.routing.routes for step in steps):
+            return [Transition(i + 1) for i in range(len(steps))]
+        return transitions([step.routing for step in steps], count != len(steps))
+
+    def _identity(self, data: dict[str, object], steps: list[object]) -> str:
+        # Keep source copies, bindings, ordering and routing in the compatibility key.
+        structural = [{k: v for k, v in item.items() if k not in ("name", "instruction", "brief")}
+                      for item in steps if isinstance(item, dict)]
+        encoded = json.dumps({**data, "steps": structural}, sort_keys=True, default=str)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def _schedule(self, steps: list[object]) -> tuple[Step, ...]:
         loops = [self._loop(item, n) for n, item in enumerate(steps, 1)]
         order = visits(loops)
-        operations = [self._step(item) for item in steps]
+        shared = any(isinstance(item, dict) and item.get('modules') for item in steps)
+        operations = [self._step(item, shared) for item in steps]
         return tuple(operations[i] for i in order)
 
     def _loop(self, data: object, number: int) -> tuple[int, int]:
@@ -105,16 +190,20 @@ class ReadPlanUseCase:
             raise ValueError("Expected integer loop settings.")
         return start, passes
 
-    def _step(self, data: object) -> Step:
+    def _step(self, data: object, shared: bool) -> Step:
         if not isinstance(data, dict) or data.get("mode") not in ("python", "model"):
             raise ValueError("Expected a model or Python step in skill.toml.")
         model = data["mode"] == "model"
+        route = routing(data)
+        if model and route.routes:
+            raise ValueError("Result routes require a Python step.")
         return Step(
             self._field(data, "name"), self._names(data.get("inputs", [])),
             self._field(data, "output") if "output" in data else None,
             self._field(data, "instruction") if model else None,
             None if model else self._field(data, "execute"),
             self._field(data, "verify") if "verify" in data else None,
+            route, shared, timeout_seconds(data["timeout_seconds"]) if "timeout_seconds" in data else None,
         )
 
     def _names(self, value: object) -> tuple[str, ...]:
@@ -234,6 +323,9 @@ class State(TypedDict):
     plan: str
     index: int
     values: dict[str, str]
+    visited: NotRequired[list[int]]
+    run_id: NotRequired[str]
+    total: NotRequired[int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +346,7 @@ def _state_file(directory: Path) -> Path:
 @dataclass(frozen=True, slots=True)
 class StartRunRequest:
     identity: str
+    total: int
     inputs: tuple[str, ...]
     directory: Path | None
     pairs: tuple[str, ...]
@@ -268,7 +361,8 @@ class StartRunUseCase:
             return Failure(str(error))
 
         # Create the initial checkpoint without replacing an existing run
-        state: State = {"plan": request.identity, "index": 0, "values": values}
+        state: State = {"plan": request.identity, "index": 0, "values": values,
+                        "run_id": uuid4().hex, "total": request.total}
         try:
             file = self._create(request.directory, state)
         except (OSError, ValueError) as error:
@@ -295,8 +389,15 @@ class StartRunUseCase:
         file = _state_file(directory)
         if not file.exists() and (file.parent / SCRIPT_STATE).exists():
             raise ValueError("Use a fresh run directory without existing script state.")
+        record = _record(file.parent)
+        record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with file.open("x", encoding="utf-8") as initial:
             initial.write(json.dumps(state))
+        try:
+            _replace_json(record, {"directory": str(file.parent), "run_id": state["run_id"]})
+        except OSError:
+            file.unlink()
+            raise
 
         return file
 
@@ -309,10 +410,10 @@ def _bound_inputs(step: Step, values: dict[str, str]) -> tuple[str, ...]:
     return tuple(values[key] for key in step.inputs)
 
 
-def _editable_inputs(plan: Plan, index: int) -> set[str]:
+def _editable_inputs(plan: Plan, index: int, visited: list[int]) -> set[str]:
     if index == len(plan.steps):
         return set()
-    consumed = {key for previous in plan.steps[:index] for key in previous.inputs}
+    consumed = {key for i in visited for key in plan.steps[i].inputs}
     return set(plan.inputs).intersection(plan.steps[index].inputs) - consumed
 
 
@@ -330,9 +431,10 @@ def _answer_name(plan: Plan, index: int) -> str | None:
 
 
 def _needs_previous(plan: Plan, index: int) -> bool:
-    if index + 1 >= len(plan.steps) or plan.steps[index].output:
+    link = plan.links[index]
+    if link.choices or link.following >= len(plan.steps) or plan.steps[index].output:
         return False
-    following = plan.steps[index + 1]
+    following = plan.steps[link.following]
     return following.instruction is not None and not following.inputs
 
 
@@ -360,7 +462,7 @@ class ResumeRunUseCase:
 
     def _read_state(self, file: Path, plan: Plan) -> State:
         state: object = json.loads(file.read_text(encoding="utf-8"))
-        if not isinstance(state, dict) or state.get("plan") != plan.identity:
+        if not isinstance(state, dict) or state.get("plan") not in (plan.identity, plan.legacy):
             raise ValueError("This run belongs to a different plan. Start a new run.")
 
         index: object = state.get("index")
@@ -368,16 +470,22 @@ class ResumeRunUseCase:
         if type(index) is not int or not 0 <= index <= len(plan.steps) or not isinstance(values, dict):
             raise ValueError("Invalid run progress.")
 
-        expected = set(plan.inputs) | {s.output for s in plan.steps[:index] if s.output is not None}
+        visited: object = state.get("visited", list(range(index)))
+        if not isinstance(visited, list) or not all(type(i) is int and 0 <= i < len(plan.steps) for i in visited):
+            raise ValueError("Invalid visited steps.")
+        expected = set(plan.inputs) | {plan.steps[i].output for i in visited if plan.steps[i].output is not None}
         if values.keys() != expected or not all(isinstance(v, str) and v.strip() for v in values.values()):
             raise ValueError("Invalid saved values.")
 
-        return {"plan": plan.identity, "index": index, "values": values}
+        saved: State = {"plan": plan.identity, "index": index, "values": values, "visited": visited}
+        if isinstance(state.get("run_id"), str):
+            saved.update(run_id=state["run_id"], total=len(plan.steps))
+        return saved
 
     def _resume(self, file: Path, state: State, request: ResumeRunRequest) -> Run:
         index = state["index"]
         answer = _answer_name(request.plan, index)
-        editable = _editable_inputs(request.plan, index)
+        editable = _editable_inputs(request.plan, index, state.get("visited", []))
         supplied = _arguments(request.pairs, editable | ({answer} if answer else set()))
         response = supplied.pop(answer, "") if answer else ""
         if answer == "@result" and not response:
@@ -393,6 +501,51 @@ class Script:
     arguments: tuple[str, ...]
     stdin: str
     directory: Path
+    timeout: int | None
+    shared: bool
+
+
+def _wait_for_script(process: subprocess.Popen[bytes], script: Script) -> Result[int]:
+    marker = _record(script.directory).with_suffix(".cancel")
+    started = time.monotonic()
+    try:
+        while True:
+            if marker.exists():
+                return Failure(f"{script.path.name} cancelled.")
+            interval = CANCEL_POLL_SECONDS
+            if script.timeout is not None:
+                interval = min(interval, started + script.timeout - time.monotonic())
+            if interval <= 0:
+                return Failure(f"{script.path.name} timed out after {script.timeout} seconds.")
+            try:
+                return Success(process.wait(timeout=interval))
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def _capture(script: Script, state: Path, command: list[str]) -> Result[bytes]:
+    # A descendant holding inherited pipe handles must not delay timeout or cancellation.
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        stdin.write(script.stdin.encode("utf-8"))
+        stdin.seek(0)
+        with subprocess.Popen(
+            command, stdin=stdin, stdout=stdout, stderr=stderr,
+            env=dict(os.environ, TEDDYPATH_STATE_DIR=str(state)),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as process:
+            status = _wait_for_script(process, script)
+        if isinstance(status, Failure):
+            return status
+        stdout.seek(0)
+        if status.value == 0:
+            return Success(stdout.read())
+        stderr.seek(0)
+        error_text = stderr.read().strip() or stdout.read().strip()
+        message = error_text.decode("utf-8", errors="replace") or f"Exited with status {status.value}."
+        return Failure(f"{script.path.name}: {message}")
 
 
 def _run_script(script: Script) -> Result[bytes]:
@@ -402,21 +555,14 @@ def _run_script(script: Script) -> Result[bytes]:
         if state.resolve() != state:
             return Failure("Script state must stay inside the run directory.")
 
-        process = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(script.path), *script.arguments],
-            input=script.stdin.encode("utf-8"), capture_output=True,
-            env=dict(os.environ, TEDDYPATH_STATE_DIR=str(state)),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        launcher = ROOT / "scripts" / "launch.py"
+        prefix = [str(launcher)] if script.shared else []
+        if script.shared and (not launcher.is_file() or launcher.resolve() != launcher):
+            return Failure("Missing or invalid shared module launcher.")
+        command = [sys.executable, "-I", "-S", "-B", "-X", "utf8", *prefix, str(script.path), *script.arguments]
+        return _capture(script, state, command)
     except (OSError, ValueError) as error:
         return Failure(f"{script.path.name}: {error}")
-
-    if process.returncode:
-        error_text = process.stderr.strip() or process.stdout.strip()
-        message = error_text.decode("utf-8", errors="replace") or f"Exited with status {process.returncode}."
-        return Failure(f"{script.path.name}: {message}")
-
-    return Success(process.stdout)
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,7 +612,8 @@ class ExecuteStepUseCase:
 
         verification = None
         if verifier is not None:
-            verification = Script(verifier, arguments, result.value.text, request.directory)
+            verification = Script(verifier, arguments, result.value.text, request.directory,
+                                  step.timeout, step.shared)
         return Success(StepExecution(result.value, verification))
 
     def _path(self, name: str | None) -> Path | None:
@@ -494,7 +641,8 @@ class ExecuteStepUseCase:
         if command is None:
             return Failure("Expected an answer to the current model instruction.")
 
-        result = _run_script(Script(command, arguments, "", request.directory))
+        script = Script(command, arguments, "", request.directory, request.step.timeout, request.step.shared)
+        result = _run_script(script)
         if isinstance(result, Failure):
             return result
 
@@ -526,12 +674,19 @@ class SaveProgressRequest:
     state: State
     output: str | None
     text: str
+    link: Transition | None = None
 
 
 class SaveProgressUseCase:
     def Execute(self, request: SaveProgressRequest) -> Result[State]:
         # Advance a fresh state so a failed write leaves this step pending
-        advanced = self._advance(request)
+        link = request.link or Transition(request.state["index"] + 1)
+        target = link.choices.get(request.text.strip()) if link.choices else link.following
+        if target is None:
+            return Failure("Unknown result. Expected one of: " + ", ".join(link.choices))
+
+        # Record the accepted output and the selected destination together
+        advanced = self._advance(request, target)
 
         # Publish the checkpoint before releasing the next instruction
         try:
@@ -541,12 +696,15 @@ class SaveProgressUseCase:
 
         return Success(advanced)
 
-    def _advance(self, request: SaveProgressRequest) -> State:
+    def _advance(self, request: SaveProgressRequest, target: int) -> State:
         values = request.state["values"].copy()
         if request.output is not None:
             values[request.output] = request.text
 
-        return {"index": request.state["index"] + 1, "plan": request.state["plan"], "values": values}
+        index = request.state["index"]
+        visited = set(request.state.get("visited", []))
+        visited.add(index)
+        return {**request.state, "index": target, "values": values, "visited": sorted(visited)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,6 +714,7 @@ class AdvanceStepRequest:
     step: Step
     answer: str | None
     final: bool
+    link: Transition
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,7 +746,8 @@ class AdvanceStepOrchestrator:
         if isinstance(checked, Failure):
             return checked
 
-        progress = SaveProgressRequest(request.file, request.state, request.step.output, execution.value.output.text)
+        progress = SaveProgressRequest(request.file, request.state, request.step.output,
+                                       execution.value.output.text, request.link)
         # Commit the result before advancing the run
         saved = self.save_progress.Execute(progress)
         if isinstance(saved, Failure):
@@ -597,8 +757,116 @@ class AdvanceStepOrchestrator:
         return Success(completed)
 
 
+def _history() -> Path:
+    return profile() / "runs" / _config_file().stem
+
+
+def _record(directory: Path) -> Path:
+    key = hashlib.sha256(os.path.normcase(str(directory.resolve())).encode("utf-8")).hexdigest()
+    return _history() / f"{key}.json"
+
+
+@contextmanager
+def _exclusive(directory: Path) -> Iterator[None]:
+    # A crashed runner releases the OS lock automatically.
+    lock_path = profile() / "run-locks" / _record(directory).with_suffix(".lock").name
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with lock_path.open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise ValueError("This run is busy. Stop it before retrying.") from error
+        yield
+
+
+class HistoryEntry(TypedDict):
+    directory: str
+    updated: str
+    pending_step: int | None
+
+
+def _registered(record: Path) -> HistoryEntry:
+    data: object = json.loads(record.read_bytes())
+    if not isinstance(data, dict) or not isinstance(data.get("directory"), str):
+        raise ValueError("Invalid run record.")
+    directory = Path(data["directory"])
+    if not directory.is_absolute() or directory.resolve() != directory or _record(directory) != record:
+        raise ValueError("Run folder has moved.")
+    file = _state_file(directory)
+    state: object = json.loads(file.read_bytes())
+    if not isinstance(state, dict) or not data.get("run_id") or state.get("run_id") != data["run_id"]:
+        raise ValueError("Run no longer matches its history.")
+    index: object = state.get("index")
+    if type(index) is not int:
+        raise ValueError("Invalid run progress.")
+    stamp = datetime.fromtimestamp(file.stat().st_mtime, timezone.utc)
+    return {"directory": str(directory), "updated": stamp.isoformat(),
+            "pending_step": None if index == state.get("total") else index + 1}
+
+
+class ListRunsUseCase:
+    def Execute(self, request: Path) -> Result[list[HistoryEntry]]:
+        # Show only matching checkpoints, without saved inputs or results.
+        try:
+            return Success(self._entries(request))
+        except OSError as error:
+            return Failure(str(error))
+
+    def _entries(self, folder: Path) -> list[HistoryEntry]:
+        entries: list[HistoryEntry] = []
+        for record in folder.glob("*.json"):
+            try:
+                entries.append(_registered(record))
+            except (OSError, ValueError):
+                continue
+        return sorted(entries, key=lambda entry: entry["updated"], reverse=True)
+
+
+class CancelRunUseCase:
+    def Execute(self, request: Path) -> Result[str]:
+        # Signal the active invocation without sending signals to arbitrary process IDs.
+        record = _record(request)
+        try:
+            _registered(record)
+            record.with_suffix(".active").replace(record.with_suffix(".cancel"))
+        except (OSError, ValueError) as error:
+            return Failure(f"No active run to cancel: {error}")
+
+        return Success("Cancellation requested. Check history for the pending step.")
+
+
+class CleanRunUseCase:
+    def Execute(self, request: Path) -> Result[str]:
+        # Verify ownership under the same lock used by next.
+        try:
+            with _exclusive(request):
+                self._clean(request)
+        except (OSError, ValueError) as error:
+            return Failure(str(error))
+
+        return Success("Removed run state and history.")
+
+    def _clean(self, directory: Path) -> None:
+        record = _record(directory)
+        entry = _registered(record)
+        folder = Path(entry["directory"])
+        state = folder / SCRIPT_STATE
+        if state.is_symlink() or state.resolve() != state:
+            raise ValueError("Cannot clean linked script state.")
+        if state.exists():
+            shutil.rmtree(state)
+        _state_file(folder).unlink()
+        record.unlink()
+
+
 class Arguments(argparse.Namespace):
     action: str
+    yes: bool
     directory: Path | None
     clear: bool
     values: list[str]
@@ -606,6 +874,9 @@ class Arguments(argparse.Namespace):
 
 @dataclass(frozen=True, slots=True)
 class RunSkillCommand:
+    list_runs: ListRunsUseCase
+    clean_run: CleanRunUseCase
+    cancel_run: CancelRunUseCase
     read_plan: ReadPlanUseCase
     configure_paths: ConfigurePathsUseCase
     start_run: StartRunUseCase
@@ -629,7 +900,7 @@ class RunSkillCommand:
         advance_step_orchestrator = AdvanceStepOrchestrator(
             ExecuteStepUseCase(), VerifyStepUseCase(), SaveProgressUseCase()
         )
-        return cls(ReadPlanUseCase(), ConfigurePathsUseCase(), StartRunUseCase(), ResumeRunUseCase(),
+        return cls(ListRunsUseCase(), CleanRunUseCase(), CancelRunUseCase(), ReadPlanUseCase(), ConfigurePathsUseCase(), StartRunUseCase(), ResumeRunUseCase(),
                    advance_step_orchestrator)
 
     def _redirected_text(self) -> None:
@@ -641,6 +912,12 @@ class RunSkillCommand:
     def _parse(self, argv: list[str]) -> Arguments:
         parser = argparse.ArgumentParser()
         commands = parser.add_subparsers(dest="action", required=True)
+        commands.add_parser("history", help="List this skill's run folders and pending steps.")
+        cancel = commands.add_parser("cancel", help="Stop the active script or check.")
+        cancel.add_argument("directory", type=Path)
+        clean = commands.add_parser("clean", help="Delete a run's checkpoint and script state.")
+        clean.add_argument("directory", type=Path)
+        clean.add_argument("--yes", action="store_true")
         config = commands.add_parser("config", help="Show or save local input paths for this skill folder.")
         config.add_argument("--clear", action="store_true", help="Forget this folder's saved paths.")
         config.add_argument("values", nargs="*", metavar="name=path")
@@ -653,6 +930,16 @@ class RunSkillCommand:
         return parser.parse_args(argv, namespace=Arguments())
 
     def _dispatch(self, args: Arguments) -> Result[str | bytes]:
+        if args.action == "history":
+            return self._list_runs()
+
+        if args.action == "cancel" and args.directory is not None:
+            # Ask the runner holding this checkpoint to stop.
+            return self.cancel_run.Execute(args.directory)
+
+        if args.action == "clean" and args.directory is not None:
+            return self._clean(args.directory, args.yes)
+
         file = ROOT / "skill.toml"
         # Load the ordered steps shared by configuration, start and resume
         plan = self.read_plan.Execute(file)
@@ -662,11 +949,55 @@ class RunSkillCommand:
         if args.action == "config":
             return self._configure(plan.value, args)
 
-        opened = self._open(plan.value, args)
+        try:
+            return self._run_locked(plan.value, args)
+        except (OSError, ValueError) as error:
+            return Failure(str(error))
+
+    def _list_runs(self) -> Result[str]:
+        # List local runs even after a plan change.
+        history = self.list_runs.Execute(_history())
+        if isinstance(history, Failure):
+            return history
+        return Success(json.dumps(history.value, indent=2))
+
+    def _clean(self, directory: Path, confirmed: bool) -> Result[str]:
+        if not confirmed:
+            return Failure("Pass --yes to delete state.json and all script-state files for this run.")
+        # Remove only files owned by a recorded run.
+        return self.clean_run.Execute(directory)
+
+    def _run_locked(self, plan: Plan, args: Arguments) -> Result[str | bytes]:
+        if args.directory is None:
+            return self._start_temporary(plan, args)
+
+        with _exclusive(args.directory):
+            opened = self._open(plan, args)
+            if isinstance(opened, Failure):
+                return opened
+            return self._interruptible(plan, opened.value)
+
+    def _start_temporary(self, plan: Plan, args: Arguments) -> Result[str | bytes]:
+        opened = self._open(plan, args)
         if isinstance(opened, Failure):
             return opened
+        with _exclusive(opened.value.file.parent):
+            return self._interruptible(plan, opened.value)
 
-        return self._advance(plan.value, opened.value)
+    def _interruptible(self, plan: Plan, run: Run) -> Result[str | bytes]:
+        record = _record(run.file.parent)
+        record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        active = record.with_suffix(".active")
+        cancelled = record.with_suffix(".cancel")
+        cancelled.unlink(missing_ok=True)
+        active.touch()
+        try:
+            return self._advance(plan, run)
+        except KeyboardInterrupt:
+            return Failure(f"Cancelled. Check the last checkpoint before retrying.\nRun directory: {run.file.parent}")
+        finally:
+            active.unlink(missing_ok=True)
+            cancelled.unlink(missing_ok=True)
 
     def _configure(self, plan: Plan, args: Arguments) -> Result[str]:
         request = ConfigurePathsRequest(plan.inputs, tuple(args.values), args.clear)
@@ -679,7 +1010,7 @@ class RunSkillCommand:
 
     def _open(self, plan: Plan, args: Arguments) -> Result[Run]:
         if args.action == "start":
-            start = StartRunRequest(plan.identity, plan.inputs, args.directory, tuple(args.values))
+            start = StartRunRequest(plan.identity, len(plan.steps), plan.inputs, args.directory, tuple(args.values))
             # Record a new run using explicit inputs and local defaults
             return self.start_run.Execute(start)
 
@@ -694,21 +1025,28 @@ class RunSkillCommand:
         state = run.state
         answer = run.answer
         previous = ""
+        budget = max(MAX_AUTO_STEPS, len(plan.steps))
         while state["index"] < len(plan.steps):
             index = state["index"]
             step = plan.steps[index]
             if step.instruction is not None and answer is None:
                 return self._show(plan, state, previous, run.file.parent)
 
-            final = index + 1 == len(plan.steps)
-            request = AdvanceStepRequest(run.file, state, step, answer, final)
+            if _record(run.file.parent).with_suffix(".cancel").exists():
+                return self._pending(plan, state, "Cancelled.", run.file.parent)
+            if budget == 0:
+                return self._pending(plan, state, "Automatic step limit reached. Resume with next.", run.file.parent)
+            budget -= 1
+            link = plan.links[index]
+            final = not link.choices and link.following == len(plan.steps)
+            request = AdvanceStepRequest(run.file, state, step, answer, final, link)
             # Advance one dependent step before choosing what to show next
             completed = self.advance_step_orchestrator.Orchestrate(request)
             if isinstance(completed, Failure):
-                return self._pending(plan, index, completed.reason, run.file.parent)
+                return self._pending(plan, state, completed.reason, run.file.parent)
 
             output = completed.value.output
-            if final and output.stdout is not None:
+            if completed.value.state["index"] == len(plan.steps) and output.stdout is not None:
                 return Success(output.stdout)
 
             state = completed.value.state
@@ -723,7 +1061,7 @@ class RunSkillCommand:
         try:
             inputs = _bound_inputs(step, state["values"])
         except ValueError as error:
-            return self._pending(plan, index, str(error), directory)
+            return self._pending(plan, state, str(error), directory)
 
         lines = [f"Run directory: {directory}", f"{index + 1}. {step.name}\n{step.instruction}"]
         for name, value in zip(step.inputs, inputs):
@@ -737,8 +1075,9 @@ class RunSkillCommand:
         lines.append(f'When complete, run: python -I -S -B -X utf8 scripts/run.py next "{directory}"{result}')
         return Success("\n".join(lines))
 
-    def _pending(self, plan: Plan, index: int, reason: str, directory: Path) -> Failure:
-        options = sorted(_editable_inputs(plan, index))
+    def _pending(self, plan: Plan, state: State, reason: str, directory: Path) -> Failure:
+        index = state["index"]
+        options = sorted(_editable_inputs(plan, index, state.get("visited", [])))
         arguments = " ".join(f'"{name}=<value>"' for name in options)
         hint = f"\nOptional corrections on next: {arguments}" if arguments else ""
         return Failure(f"{plan.steps[index].name} — {reason}{hint}\nRun directory: {directory}")

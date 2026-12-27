@@ -120,6 +120,7 @@ function flowLink(from, to, style, active) {
 
 function cardContent(step, index, invalid, steps) {
   const top = kindLabel(step.kind)
+  if (step.routes?.length) top.append(labeled('repeat', 'line', String(step.routes.length)))
   if (step.loopStart) {
     const start = steps.indexOf(step.loopStart) + 1
     top.append(labeled('repeat', 'loop', (start === index+1 ? '' : start + '–' + (index+1) + ' ') + '×' + step.passes))
@@ -286,13 +287,21 @@ class Board {
     button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
 
-  link(i) {
+  link(i, target) {
     const style = this.steps[i].connectors.line || this.style
-    return flowLink(this.steps[i], this.steps[i+1], style, i === this.selected || i+1 === this.selected)
+    return flowLink(this.steps[i], this.steps[target], style, i === this.selected || target === this.selected)
   }
 
   lines() {
-    id('flow').replaceChildren(...this.steps.slice(1).map((_, i) => this.link(i)))
+    const links = []
+    this.steps.forEach((step, i) => {
+      const names = step.routes?.length ? step.routes.map(pair => pair[1]) : [step.next_step]
+      for (const name of new Set(names)) {
+        const target = name ? this.steps.findIndex(s => s.stepId === name) : i+1
+        if (this.steps[target] && target !== i) links.push(this.link(i, target))
+      }
+    })
+    id('flow').replaceChildren(...links)
   }
 
   highlight(selected, invalid) {
@@ -386,7 +395,7 @@ class Board {
     this.fitted = false
     this.steps[i].point = point
     id('cards').children[i].style.transform = 'translate(' + point.x + 'px,' + point.y + 'px)'
-    for (const neighbor of [i-1,i]) id('flow').children[neighbor]?.replaceWith(this.link(neighbor))
+    this.lines()
   }
 
   arrows(e) {

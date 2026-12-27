@@ -1,4 +1,6 @@
 """Render the guide, TOML and bundled source as data without running any of it."""
+from typing import Final
+
 from ..definition import Definition, Fields, instruction
 from ..entry import RUN_INTRO, RUNNER, quote
 
@@ -11,11 +13,42 @@ def _text_block(value: str) -> str:
     return '"""\n' + body + '"""'
 
 
+LAUNCHER: Final = b"""from pathlib import Path
+import runpy
+import sys
+
+folder: Path = Path(__file__).resolve().parent
+script: Path = Path(sys.argv[1]).resolve()
+if script.parent != folder or script.suffix != ".py":
+    sys.exit("Expected a bundled Python file.")
+sys.path.append(str(folder))
+sys.argv.pop(0)
+runpy.run_path(str(script), run_name="__main__")
+"""
+
+
+def _options(step: Fields, lines: list[str], bundle: dict[str, bytes]) -> None:
+    if "id" in step:
+        lines.append("id = " + quote(step["id"]))
+    if "next_step" in step:
+        lines.append("next_step = " + quote(step["next_step"]))
+    if "timeout_seconds" in step:
+        lines.append(f'timeout_seconds = {step["timeout_seconds"]}')
+    for key, target in step.get("routes", {}).items():
+        lines.append(f"routes.{quote(key)} = {quote(target)}")
+    for name, source in step.get("modules", {}).items():
+        lines.append(f"modules.{quote(name)} = {_text_block(source)}")
+        bundle["scripts/launch.py"] = LAUNCHER
+        bundle["scripts/shared/__init__.py"] = b""
+        bundle[f"scripts/shared/{name}.py"] = source.encode("utf-8")
+
+
 def workflow_files(slug: str, steps: list[Fields], inputs: list[str]) -> dict[str, bytes]:
     bundle: dict[str, bytes] = {}
     lines = ["name = " + quote(slug), "inputs = " + quote(inputs)]
     for number, step in enumerate(steps, 1):
         lines.extend(["", "[[steps]]", "name = " + quote(step.get("title", f"Step {number}"))])
+        _options(step, lines, bundle)
         if "passes" in step:
             lines.extend([f'loop_from = {step["loop_from"]}', f'passes = {step["passes"]}'])
         if "script" in step or "brief" in step:

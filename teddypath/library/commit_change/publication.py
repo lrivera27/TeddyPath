@@ -61,7 +61,7 @@ def installation(destination: Path, publication: Publication, skill: Skill) -> I
         stage = Path(temp)
         for relative, data in plan.files.items():
             file = stage / relative
-            file.parent.mkdir(exist_ok=True)
+            file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(data)
         if not matches(stage, publication.manifest):
             raise ValueError("Could not verify the new skill.")

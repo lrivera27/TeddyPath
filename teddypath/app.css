@@ -329,6 +329,11 @@ select:focus-visible { outline:2px solid var(--accent) }
 .setting summary span:last-child { margin-left:auto; color:var(--deep); font-size:12px; text-transform:capitalize }
 .setting summary::after { content:""; width:6px; height:6px; margin:0 3px 3px 4px; border:solid var(--muted); border-width:0 1.5px 1.5px 0; transform:rotate(45deg) }
 .setting[open] summary::after { transform:rotate(225deg); margin-top:6px }
+#routes .row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; margin:9px 0 }
+#routes input,#routes select { min-width:0; padding-inline:6px }
+#module-files { height:auto; font-size:12px; padding:8px }
+#modules .code { min-height:120px }
+#modules summary { overflow-wrap:anywhere }
 .setting label { margin-top:10px }
 .repeat { color:var(--deep); font-size:11px; gap:3px; background:var(--lilac); padding:2px 5px; border-radius:5px }
 .repeat .icon { width:13px; height:13px }

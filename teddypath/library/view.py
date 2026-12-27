@@ -25,6 +25,8 @@ def view(skill: Skill) -> dict[str, object]:
                   brief=step.get("brief"), instruction=instruction(step, card + 1), title=step.get("title"),
                   script=step.get("script"), verify=step.get("verify"), inputs=step.get("inputs", []),
                   output=step.get("output"), task="python" in step)
+    if "routes" in step or "next_step" in step:
+        result.update(routes=step.get("routes", {}), next_step=step.get("next_step"))
     return result
 
 

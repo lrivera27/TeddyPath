@@ -4,7 +4,7 @@ from pathlib import Path
 from ..contracts import Failure
 from ..skills.definition import Definition
 from ..skills.plan_skill.plan_skill_use_case import PlanSkillUseCase, SkillPlan
-from .board import arrange, preview
+from .board import arrange, preview, preview_target
 from .browse import BrowseLibraryUseCase, BrowseRequest
 from .commit_change.commit_change_use_case import CommitChangeRequest, CommitChangeUseCase, CommittedChange
 from .configure_folder import ConfigureFolderRequest, ConfigureFolderUseCase
@@ -151,7 +151,8 @@ class Library:
         if action == "edit":
             return self._store(preview(current, None))
         if action == "complete" and index is not None:
-            return self._store(preview(current, index + 1))
+            target = preview_target(current, index, data.get("result"))
+            return self._store(preview(current, target))
         if index is not None:
             raise ValueError("This action is unavailable at the current step.")
 
