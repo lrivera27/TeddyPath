@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Final, NotRequired, TypedDict
 
 from ...skills.definition import Definition, definition
+from .alternates import AlternateText, alternate_text
 
 
 class Position(TypedDict):
@@ -18,6 +19,7 @@ class Draft(Definition):
     snap: NotRequired[bool]
     lines: NotRequired[str]
     layout: NotRequired[list[Position]]
+    alternates: NotRequired[list[AlternateText]]
 
 
 class BoardSettings(TypedDict):
@@ -88,6 +90,9 @@ def read_draft(data: dict[str, object]) -> Draft:
     draft.update(board_settings(draft, data))
     if data.get("layout") is not None:
         draft["layout"] = layout(data["layout"], len(draft["steps"]))
+    alternates = alternate_text(data.get("alternates", []), draft["steps"])
+    if alternates:
+        draft["alternates"] = alternates
     return draft
 
 
@@ -97,6 +102,8 @@ def snapshot(skill: Draft) -> Draft:
                      "snap": skill.get("snap", False), "lines": skill.get("lines", "curved")}
     if "layout" in skill:
         result["layout"] = skill["layout"]
+    if "alternates" in skill:
+        result["alternates"] = skill["alternates"]
     return result
 
 

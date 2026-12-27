@@ -49,6 +49,7 @@ class RestoreVersionUseCase:
             return Failure("Choose a different skill name.")
 
         skill.pop("layout", None)
+        skill.pop("alternates", None)
         skill.update(target)
         skill["revision"] = str(uuid4())
         skill["history"] = record(history, skill, f"Restored version {request.version}", named=True)

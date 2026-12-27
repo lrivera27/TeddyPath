@@ -9,12 +9,7 @@ def view(skill: Skill) -> dict[str, object]:
                                     mode=mode(skill), count=len(skill["steps"]), pending=pending(skill))
     index = skill["index"]
     if index is None:
-        old = skill.get("installed")
-        result.update(steps=skill["steps"], description=skill["description"], layout=skill.get("layout"),
-                      model_invocable=skill["model_invocable"],
-                      snap=skill.get("snap", False), lines=skill.get("lines", "curved"),
-                      project=skill["project"], installed=old["slug"] if old else None)
-        return result
+        return {**result, **_editor_fields(skill)}
     order = schedule(skill["steps"])
     result["count"] = len(order)
     if index == len(order):
@@ -28,6 +23,17 @@ def view(skill: Skill) -> dict[str, object]:
     if "routes" in step or "next_step" in step:
         result.update(routes=step.get("routes", {}), next_step=step.get("next_step"))
     return result
+
+
+def _editor_fields(skill: Skill) -> dict[str, object]:
+    old = skill.get("installed")
+    fields: dict[str, object] = dict(steps=skill["steps"], description=skill["description"], layout=skill.get("layout"),
+                                     model_invocable=skill["model_invocable"],
+                                     snap=skill.get("snap", False), lines=skill.get("lines", "curved"),
+                                     project=skill["project"], installed=old["slug"] if old else None)
+    if "alternates" in skill:
+        fields["alternates"] = skill["alternates"]
+    return fields
 
 
 def summary(plan: SkillPlan) -> dict[str, object]:

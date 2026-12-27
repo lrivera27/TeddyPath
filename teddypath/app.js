@@ -318,14 +318,15 @@ id('change-folder').onclick = id('choose').onclick
 onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('Choose folder', 'Choose the parent folder for your skills.'))))
 
 // Authoring view. A card's position never participates in the serialized step.
-function editable(step) {
+function editable(step, other = {}) {
   if (typeof step === 'string') step = {instruction:step}
   const kind = 'script' in step || 'brief' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
+  const describe = kind === 'script' ? 'brief' in step : !other.script
   return {stepId:step.id || '', next_step:step.next_step || '', routes:Object.entries(step.routes || {}),
           modules:{...step.modules}, timeout_seconds:step.timeout_seconds ?? '',
-          kind, title:step.title || '', text:step.instruction || step.python || '',
-          brief:step.brief || '', describe:!('script' in step), passes:step.passes ?? 2, connectors:{},
-          script:step.script || '', verify:step.verify ?? null, inputs:(step.inputs || []).join(', '),
+          kind, title:step.title || '', text:step.instruction ?? step.python ?? other.text ?? '',
+          brief:step.brief ?? other.brief ?? '', describe, passes:step.passes ?? 2, connectors:{},
+          script:step.script ?? other.script ?? '', verify:step.verify ?? null, inputs:(step.inputs || []).join(', '),
           output:step.output || ''}
 }
 function inputNames(step) {
@@ -358,6 +359,19 @@ function definition() {
 }
 const layoutData = () => ({snap:board.snap, lines:board.style,
   layout:state.steps.map(({point, connectors}) => ({...point, ...connectors}))})
+
+// Keep hidden text on its card through reorder, checkpoints and restore. Only the selected source enters the plan.
+function alternateText(step) {
+  const other = {}
+  if (step.script && (step.kind !== 'script' || step.describe)) other.script = step.script
+  if (step.brief && (step.kind !== 'script' || !step.describe)) other.brief = step.brief
+  if (step.text && step.kind === 'script') other.text = step.text
+  return other
+}
+function draftData() {
+  return {...definition(), ...layoutData(), alternates:state.steps.map(alternateText)}
+}
+
 const stepCount = n => n + (n === 1 ? ' step' : ' steps')
 const stepName = (step, i) => step.title.trim() || (step.kind === 'script' ? 'step-' + (i+1) + '.py' : step.text.trim().split('\n')[0] || 'Untitled step')
 const current = () => state.steps[selected]
@@ -368,7 +382,7 @@ function openSkill(data, index = -1) {
   if (data.mode !== 'edit') return preview()
   page('editor')
   const original = data.steps
-  state.steps = original.map(editable)
+  state.steps = original.map((step, i) => editable(step, data.alternates?.[i]))
   original.forEach((step, i) => { state.steps[i].loopStart = state.steps[step.loop_from - 1] })
   plan = null
   selected = index
@@ -695,9 +709,26 @@ function scriptMode(describe) {
 }
 onClick('describe', () => scriptMode(true))
 onClick('write', () => scriptMode(false))
+
+function lockEditor(locked) {
+  id('editor').inert = locked
+  id('name-crumb').disabled = locked || id('editor').hidden
+  for (const button of id('editor-actions').querySelectorAll('button')) button.disabled = locked
+}
+
 onClick('sync', () => perform(async () => {
   if (dirty) return notify('Save your edits before importing.', true)
-  openSkill(await send('sync', identity()), selected)
+  const index = selected
+  lockEditor(true)
+  id('save-state').textContent = 'Importing scripts…'
+  let imported
+  try {
+    imported = await send('sync', identity())
+  } finally {
+    lockEditor(false)
+    saveStatus()
+  }
+  openSkill(imported, index)
   notify('Imported the finished scripts. Review the Python code before running it.')
 }))
 
@@ -712,6 +743,9 @@ function setTypeView() {
   id('brief-field').hidden = !step.describe
   id('describe').setAttribute('aria-pressed', step.describe)
   id('write').setAttribute('aria-pressed', !step.describe)
+  const other = id('alternate-note')
+  other.hidden = !(step.describe ? step.script : step.brief)
+  other.textContent = step.describe ? 'Your Python code stays in the local draft.' : 'Your brief stays in the local draft.'
   const task = step.kind === 'python'
   id('instruction-label').textContent = task ? 'Task description' : 'Instruction'
   id('instruction').placeholder = task ? 'What should the agent write and run?' : 'What should the agent do?'
@@ -903,11 +937,11 @@ document.addEventListener('click', e => { if (!e.target.closest('#save-options')
 async function save(action, label = '') {
   const needsValidation = action !== 'draft' || !state.name.trim()
   if (needsValidation && (!plan || plan.error) && !await checkPlan(true)) return
-  const data = {...definition(), ...identity(), project, ...layoutData(), label}
+  const data = {...draftData(), ...identity(), project, label}
   if (action === 'preview') data.preview = true
   if (action === 'draft') data.draft = true
   const focused = document.activeElement
-  id('editor').inert = true
+  lockEditor(true)
   try {
     if (action === 'export') {
       const path = await chooseFolder({exportCopy:true})
@@ -936,7 +970,7 @@ async function save(action, label = '') {
     if (action === 'save') id('save-state').textContent = 'Save blocked'
     throw error
   } finally {
-    id('editor').inert = false
+    lockEditor(false)
     if (!id('editor').hidden && id('editor').contains(focused)) focused.focus({preventScroll:true})
   }
 }
@@ -997,14 +1031,15 @@ function releaseSpace() {
 }
 window.addEventListener('keydown', e => {
   if (document.querySelector('dialog[open]') || document.body.dataset.page !== 'editor') return
-  if (e.key === 'Escape') {
-    if (!id('save-menu').hidden) return saveMenu(false)
-    if (!id('inspector').hidden) id('collapse').click()
-    return
-  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
     id('save').click()
+    return
+  }
+  if (id('editor').inert) return
+  if (e.key === 'Escape') {
+    if (!id('save-menu').hidden) return saveMenu(false)
+    if (!id('inspector').hidden) id('collapse').click()
     return
   }
   if (e.altKey || e.ctrlKey || e.metaKey || e.target.matches('input,textarea,select')) return

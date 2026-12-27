@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from ..contracts import Failure, Result, Success
 from ..skills.definition import Problem, definition, slug_for
+from .shared.alternates import alternate_text
 from .shared.history import board_settings, layout
 from .shared.records import Skill
 
@@ -53,6 +54,11 @@ class PrepareDraftUseCase:
             prepared["layout"] = layout(fields["layout"], count)
         if len(prepared.get("layout", [])) != count:
             prepared.pop("layout", None)
+
+        saved = prepared.pop("alternates", [])
+        alternates = alternate_text(fields.get("alternates", saved), draft["steps"])
+        if alternates:
+            prepared["alternates"] = alternates
 
         previous = draft.get("installed")
         if previous is not None and slug_for(draft["name"]) != previous["slug"]:

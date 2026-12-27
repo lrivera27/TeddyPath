@@ -103,6 +103,22 @@ class AuthorTests(unittest.TestCase):
         self.assertEqual(len(skill["history"]), 2)
         self.assertIn("Read notes", str(self.sut("list")))
 
+    def test_append_preserves_local_code_on_the_original_card(self) -> None:
+        # Arrange
+        self.sut("configure", str(self.folder))
+        board = Library(self.profile)
+        saved = board.change("create", {"name": "Receipt", "steps": [{"brief": "Write a receipt."}],
+                                        "alternates": [{"script": "print('private draft')"}]})
+
+        # Act
+        self.sut("append", "Receipt", "--step", "Check the output")
+
+        # Assert
+        opened = Library(self.profile).change("inspect", saved)
+        self.assertEqual(opened["alternates"], [{"script": "print('private draft')"}, {}])
+        self.assertNotIn("private draft", (self.folder / "receipt/skill.toml").read_text(encoding="utf-8"))
+        self.assertFalse((self.folder / "receipt/scripts/step-1.py").exists())
+
     def test_append_preserves_explicit_invocation_by_default(self) -> None:
         # Arrange
         self.sut("configure", str(self.folder))

@@ -6,6 +6,7 @@ from uuid import uuid4
 from ..contracts import Failure, Result, Success
 from ..shared.files import linked
 from ..skills.definition import MAX_SCRIPT_BYTES, Step, fields_for
+from .shared.alternates import AlternateText
 from .shared.manifest import matches
 from .shared.records import Skill
 
@@ -31,11 +32,25 @@ class ImportScriptsUseCase:
         except (ValueError, OSError) as error:
             return Failure.from_error(error)
 
-        # Track the supplied bytes without replacing the installation
+        # Keep each original brief available when its implementation becomes active
         skill = request.skill.copy()
+        skill["alternates"] = self._retain_briefs(request.skill)
         skill.update(steps=completed.steps, revision=str(uuid4()))
         skill["installed"] = {**installed, "steps": completed.steps, "manifest": completed.manifest}
         return Success(skill)
+
+    def _retain_briefs(self, skill: Skill) -> list[AlternateText]:
+        saved = skill.get("alternates", [])
+        result: list[AlternateText] = []
+        for i, step in enumerate(skill["steps"]):
+            other: AlternateText = saved[i].copy() if saved else {}
+            fields = fields_for(step)
+            if "brief" in fields:
+                # The previous checkpoint still holds any earlier hand-written Python.
+                other.pop("script", None)
+                other["brief"] = fields["brief"]
+            result.append(other)
+        return result
 
 
 def _read(folder: Path, steps: list[Step], manifest: dict[str, str]) -> Implementations:

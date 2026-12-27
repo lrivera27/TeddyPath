@@ -8,6 +8,7 @@ from ..runner import MAX_PASSES, routing, timeout_seconds, visits
 
 MAX_STEPS: Final = 50
 MAX_SCRIPT_BYTES: Final = 65_536
+MAX_STEP_TEXT_CHARS: Final = 4_000
 STEP_FIELDS: Final = {
     "instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from",
     "id", "next_step", "routes", "timeout_seconds", "modules",
@@ -124,7 +125,7 @@ def _options(entry: dict[str, object], number: int) -> Fields:
 
 def _step(entry: object, number: int) -> Step:
     if isinstance(entry, str):
-        return _text(entry, 4000, "instruction", number)
+        return _text(entry, MAX_STEP_TEXT_CHARS, "instruction", number)
     if not isinstance(entry, dict) or entry.keys() - STEP_FIELDS:
         raise Problem("Choose an instruction, a Python task or a script.", "instruction", number)
     if len(entry.keys() & {"instruction", "python", "script", "brief"}) != 1:
@@ -132,13 +133,13 @@ def _step(entry: object, number: int) -> Step:
 
     fields = _options(entry, number)
     if "instruction" in entry:
-        fields["instruction"] = _text(entry["instruction"], 4000, "instruction", number)
+        fields["instruction"] = _text(entry["instruction"], MAX_STEP_TEXT_CHARS, "instruction", number)
     if "python" in entry:
-        fields["python"] = _text(entry["python"], 4000, "python", number)
+        fields["python"] = _text(entry["python"], MAX_STEP_TEXT_CHARS, "python", number)
     if "script" in entry:
         fields["script"] = _source(entry["script"], "script", number)
     if "brief" in entry:
-        fields["brief"] = _text(entry["brief"], 4000, "brief", number)
+        fields["brief"] = _text(entry["brief"], MAX_STEP_TEXT_CHARS, "brief", number)
     if "passes" in entry or "loop_from" in entry:
         fields.update(_loop(entry, number))
     if "title" in entry:

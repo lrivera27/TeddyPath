@@ -1,6 +1,11 @@
 const historyDialog = id('history-dialog')
 let versions = [], chosen = 0
 
+function stepChanged(draft, previous, i) {
+  return JSON.stringify(draft.steps[i]) !== JSON.stringify(previous.steps[i]) ||
+    JSON.stringify(draft.alternates?.[i] ?? {}) !== JSON.stringify(previous.alternates?.[i] ?? {})
+}
+
 function versionChanges(draft, previous) {
   if (!previous) return [stepCount(draft.steps.length)]
   const changes = []
@@ -11,7 +16,7 @@ function versionChanges(draft, previous) {
   if (delta) changes.push(stepCount(Math.abs(delta)) + (delta > 0 ? ' added' : ' removed'))
   const changed = []
   draft.steps.forEach((step, i) => {
-    if (i >= previous.steps.length || JSON.stringify(step) === JSON.stringify(previous.steps[i])) return
+    if (i >= previous.steps.length || !stepChanged(draft, previous, i)) return
     const item = editable(step)
     changed.push('Step ' + (i+1) + ' · ' + stepName(item, i).slice(0,54))
   })
@@ -34,7 +39,8 @@ function versionRow(version) {
   return button
 }
 
-function stepPreview(raw, index, previous) {
+function stepPreview(draft, index, previous) {
+  const raw = draft.steps[index]
   const step = editable(raw)
   const details = el('details','version-step ' + step.kind)
   const summary = el('summary','row')
@@ -48,7 +54,11 @@ function stepPreview(raw, index, previous) {
   if (raw.passes) info.push('Repeat from ' + raw.loop_from + ' ×' + raw.passes)
   details.append(el('div','hint',info.join(' · ')), el(source ? 'pre' : 'div','version-text', body || 'Empty step'))
   if (step.verify !== null) details.append(el('b','','Python check'),el('pre','version-text',step.verify))
-  details.open = previous ? JSON.stringify(previous.steps[index]) !== JSON.stringify(raw) : index === 0
+  const other = draft.alternates?.[index]
+  if (other?.script) details.append(el('b', '', 'Python code · draft only'), el('pre', 'version-text', other.script))
+  if (other?.brief) details.append(el('b', '', 'Brief · draft only'), el('div', 'version-text', other.brief))
+  if (other?.text) details.append(el('b', '', 'Instruction · draft only'), el('div', 'version-text', other.text))
+  details.open = previous ? stepChanged(draft, previous, index) : index === 0
   return details
 }
 
@@ -76,7 +86,7 @@ function previewVersion(version) {
   preview.append(el('p','hint', draft.model_invocable ? 'You or the model can start this skill.' : 'Only you can start this skill.'))
   preview.append(el('div','board-info',stepCount(draft.steps.length) + ' · ' +
     (draft.snap ? 'Snap on' : 'Snap off') + ' · ' + draft.lines + ' lines'))
-  draft.steps.forEach((raw,i) => preview.append(stepPreview(raw,i,previous)))
+  draft.steps.forEach((_,i) => preview.append(stepPreview(draft,i,previous)))
 }
 
 function filterVersions() {
@@ -140,7 +150,7 @@ onClick('restore', () => {
   if (!chosen) return
   historyAction(async () => {
     const data = {...identity(), version:chosen}
-    if (dirty) data.working = {...definition(), ...layoutData()}
+    if (dirty) data.working = draftData()
     const restored = await send('restore',data)
     historyDialog.close()
     openSkill(restored)
