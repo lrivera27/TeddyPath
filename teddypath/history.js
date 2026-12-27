@@ -147,7 +147,7 @@ id('checkpoint').onsubmit = e => {
   })
 }
 onClick('restore', () => {
-  if (!chosen) return
+  if (!chosen || !discardTestEdits()) return
   historyAction(async () => {
     const data = {...identity(), version:chosen}
     if (dirty) data.working = draftData()

@@ -9,14 +9,16 @@ import json
 import logging
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import time
 import tomllib
-from typing import Final, Generic, Iterator, NotRequired, TypeAlias, TypedDict, TypeVar
+from typing import Final, Generic, Iterator, Literal, NotRequired, TypeAlias, TypedDict, TypeVar
 from uuid import uuid4
 
 
@@ -26,6 +28,9 @@ MAX_PASSES: Final = 100
 MAX_AUTO_STEPS: Final = 100
 MAX_MOCK_BYTES: Final = 1_048_576
 MAX_TRACE_BYTES: Final = 4 * MAX_MOCK_BYTES
+MAX_SUITE_TRACE_BYTES: Final = 16 * MAX_MOCK_BYTES
+MAX_TEST_NAME: Final = 80
+TEST_TIMEOUT_SECONDS: Final = 30
 CANCEL_POLL_SECONDS: Final = 0.2
 MAX_TIMEOUT_SECONDS: Final = 86_400
 IDENTIFIER: Final = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,47}")
@@ -561,6 +566,12 @@ class ResumeRunUseCase:
 
 
 @dataclass(frozen=True, slots=True)
+class TestControl:
+    stop: Event = field(default_factory=Event)
+    progress: SimpleQueue[str] = field(default_factory=SimpleQueue)
+
+
+@dataclass(frozen=True, slots=True)
 class Script:
     path: Path
     arguments: tuple[str, ...]
@@ -568,14 +579,17 @@ class Script:
     directory: Path
     timeout: int | None
     shared: bool
+    testing: TestControl | None = None
 
 
 def _wait_for_script(process: subprocess.Popen[bytes], script: Script) -> Result[int]:
-    marker = _record(script.directory).with_suffix(".cancel")
+    marker = _record(script.directory).with_suffix(".cancel") if script.testing is None else None
     started = time.monotonic()
     try:
         while True:
-            if marker.exists():
+            if script.testing is not None and script.testing.stop.is_set():
+                return Failure("Test cancelled.")
+            if marker is not None and marker.exists():
                 return Failure(f"{script.path.name} cancelled.")
             interval = CANCEL_POLL_SECONDS
             if script.timeout is not None:
@@ -591,6 +605,17 @@ def _wait_for_script(process: subprocess.Popen[bytes], script: Script) -> Result
             process.kill()
 
 
+def _script_environment(script: Script, state: Path) -> dict[str, str]:
+    if script.testing is None:
+        return dict(os.environ, TEDDYPATH_STATE_DIR=str(state))
+    # Test processes get a private home and temp folder, without the editor's credentials.
+    keep = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "LANG", "LC_ALL", "TZ")
+    env = {key: os.environ[key] for key in keep if key in os.environ}
+    directories = ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR")
+    env.update({key: str(script.directory) for key in directories})
+    return dict(env, PATH="", TEDDYPATH_STATE_DIR=str(state), TEDDYPATH_TEST="1")
+
+
 def _capture(script: Script, state: Path, command: list[str]) -> Result[bytes]:
     # A descendant holding inherited pipe handles must not delay timeout or cancellation.
     with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -598,12 +623,16 @@ def _capture(script: Script, state: Path, command: list[str]) -> Result[bytes]:
         stdin.seek(0)
         with subprocess.Popen(
             command, stdin=stdin, stdout=stdout, stderr=stderr,
-            env=dict(os.environ, TEDDYPATH_STATE_DIR=str(state)),
+            env=_script_environment(script, state),
+            cwd=script.directory if script.testing is not None else None,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as process:
             status = _wait_for_script(process, script)
         if isinstance(status, Failure):
             return status
+        if script.testing is not None and max(os.fstat(stdout.fileno()).st_size,
+                                              os.fstat(stderr.fileno()).st_size) > MAX_TRACE_BYTES:
+            return Failure(f"{script.path.name}: test output exceeds 4 MiB.")
         stdout.seek(0)
         if status.value == 0:
             return Success(stdout.read())
@@ -614,12 +643,16 @@ def _capture(script: Script, state: Path, command: list[str]) -> Result[bytes]:
 
 
 def _run_script(script: Script) -> Result[bytes]:
+    if script.testing is not None and script.testing.stop.is_set():
+        return Failure("Test cancelled.")
     try:
         state = script.directory / SCRIPT_STATE
         state.mkdir(mode=0o700, exist_ok=True)
         if state.resolve() != state:
             return Failure("Script state must stay inside the run directory.")
 
+        if script.testing is not None:
+            return _run_test_file(script, state)
         launcher = ROOT / "scripts" / "launch.py"
         prefix = [str(launcher)] if script.shared else []
         if script.shared and (not launcher.is_file() or launcher.resolve() != launcher):
@@ -670,6 +703,22 @@ def _require_output(step: Step, text: str) -> Failure | None:
     return None
 
 
+def _script_name(name: str) -> str:
+    path = Path(name)
+    if path.parent != Path("scripts") or path.suffix != ".py" or ":" in path.name:
+        raise ValueError(f"Missing or invalid script: {name}")
+    return path.name
+
+
+def _bundled_script(root: Path, name: str) -> Path:
+    path = root / "scripts" / _script_name(name)
+    if not path.is_file():
+        raise ValueError(f"Missing or invalid script: {name}")
+    if path.resolve().parent != root / "scripts" or path.is_symlink():
+        raise ValueError(f"Expected a file inside scripts: {name}")
+    return path
+
+
 class ExecuteStepUseCase:
     def Execute(self, request: ExecuteStepRequest) -> Result[StepExecution]:
         # Require the agent's named answer and bind this step's inputs
@@ -680,8 +729,8 @@ class ExecuteStepUseCase:
         # Preflight both files before starting a script with side effects
         try:
             arguments = _bound_inputs(step, request.values)
-            command = self._path(step.execute)
-            verifier = self._path(step.verify)
+            command = _bundled_script(ROOT, step.execute) if step.execute is not None else None
+            verifier = _bundled_script(ROOT, step.verify) if step.verify is not None else None
         except (OSError, ValueError) as error:
             return Failure(str(error))
 
@@ -700,19 +749,6 @@ class ExecuteStepUseCase:
             verification = Script(verifier, arguments, result.value.text, request.directory,
                                   step.timeout, step.shared)
         return Success(StepExecution(result.value, verification))
-
-    def _path(self, name: str | None) -> Path | None:
-        if name is None:
-            return None
-
-        path = ROOT / name
-        if Path(name).parent != Path("scripts") or path.suffix != ".py" or not path.is_file():
-            raise ValueError(f"Missing or invalid script: {name}")
-
-        if path.resolve().parent != ROOT / "scripts" or path.is_symlink():
-            raise ValueError(f"Expected a file inside scripts: {name}")
-
-        return path
 
     def _output(
         self,
@@ -840,7 +876,8 @@ class MockReply(TypedDict, total=False):
     stdout: str
     answer: str
     error: str
-    check: bool
+    script: Literal["real"]
+    check: bool | Literal["real"]
 
 
 class MockCall(TypedDict):
@@ -848,6 +885,7 @@ class MockCall(TypedDict):
     inputs: list[list[str]]
     previous: NotRequired[str]
     stdin: NotRequired[str]
+    stdout: NotRequired[str]
 
 
 class MockOutcome(TypedDict):
@@ -861,6 +899,43 @@ class MockCase(TypedDict):
     inputs: dict[str, str]
     steps: dict[str, list[MockReply]]
     expect: NotRequired[MockOutcome]
+
+
+class NamedTest(TypedDict):
+    name: str
+    case: MockCase
+
+
+class TestSuite(TypedDict):
+    tests: list[NamedTest]
+
+
+@dataclass(frozen=True, slots=True)
+class TestSelection:
+    tests: list[NamedTest]
+    single: bool
+
+    @property
+    def document(self) -> MockCase | TestSuite:
+        if self.single:
+            return self.tests[0]["case"]
+        return {"tests": self.tests}
+
+
+def _real_files(plan: Plan, case: MockCase) -> set[str]:
+    names: set[str] = set()
+    for step in plan.steps:
+        replies = case["steps"][step.key]
+        if step.execute is not None and any(item.get("script") == "real" for item in replies):
+            names.add(step.execute)
+        if step.verify is not None and any(item.get("check") == "real" for item in replies):
+            names.add(step.verify)
+    return names
+
+
+def real_files(plan: Plan, selection: TestSelection) -> list[str]:
+    names = {name for test in selection.tests for name in _real_files(plan, test["case"])}
+    return sorted(names)
 
 
 def _default_routes(plan: Plan) -> dict[int, str]:
@@ -931,24 +1006,36 @@ def _mock_reply(step: Step, raw: object) -> MockReply:
     if "error" in raw:
         raise ValueError(f"{label}: a script failure requires only a nonempty error message.")
 
-    field = "stdout" if step.execute is not None else "answer"
-    expected = {field} if step.verify is None else {field, "check"}
-    value: object = raw.get(field)
-    if set(raw) != expected or not isinstance(value, str):
-        raise ValueError(f"{label}: expected mock fields " + ", ".join(sorted(expected)) + f" with text for {field}.")
-    reply: MockReply = {"stdout": value} if field == "stdout" else {"answer": value}
+    reply = _response(step, raw)
     if step.verify is None:
         return reply
     check: object = raw["check"]
+    if check == "real":
+        reply["check"] = "real"
+        return reply
     if not isinstance(check, bool):
-        raise ValueError(f"{label}: use true or false for the mock check.")
+        raise ValueError(f'{label}: use true or false for a mock check, or "real" to run it.')
     reply["check"] = check
     return reply
 
 
+def _response(step: Step, raw: dict[str, object]) -> MockReply:
+    field = "stdout" if step.execute is not None else "answer"
+    if step.execute is not None and raw.get("script") == "real":
+        field = "script"
+    expected = {field} if step.verify is None else {field, "check"}
+    value: object = raw.get(field)
+    if set(raw) != expected or not isinstance(value, str):
+        raise ValueError(f"Step {step.key}: expected mock fields " + ", ".join(sorted(expected))
+                         + f" with text for {field}.")
+    if field == "script":
+        return {"script": "real"}
+    return {"stdout": value} if field == "stdout" else {"answer": value}
+
+
 def _expected_call(raw: object) -> MockCall:
-    if not isinstance(raw, dict) or raw.keys() - {"inputs", "previous", "stdin"}:
-        raise ValueError("Use inputs and optional previous and stdin for each expected call.")
+    if not isinstance(raw, dict) or raw.keys() - {"inputs", "previous", "stdin", "stdout"}:
+        raise ValueError("Use inputs and optional previous, stdin and stdout for each expected call.")
     pairs: object = raw.get("inputs")
     if not isinstance(pairs, list):
         raise ValueError("List the inputs of each expected call in argument order.")
@@ -958,11 +1045,13 @@ def _expected_call(raw: object) -> MockCall:
             raise ValueError("Use pairs of input names and values in expected calls.")
         call["inputs"].append([pair[0], pair[1]])
     if not all(isinstance(value, str) for key, value in raw.items() if key != "inputs"):
-        raise ValueError("Use text for previous and stdin in expected calls.")
+        raise ValueError("Use text for previous, stdin and stdout in expected calls.")
     if "previous" in raw:
         call["previous"] = raw["previous"]
     if "stdin" in raw:
         call["stdin"] = raw["stdin"]
+    if "stdout" in raw:
+        call["stdout"] = raw["stdout"]
     return call
 
 
@@ -990,13 +1079,49 @@ def _mock_expectation(raw: object) -> MockOutcome:
     return expected
 
 
-def read_mock(plan: Plan, raw: bytes) -> MockCase:
+def read_mock(plan: Plan, raw: bytes, selected: str | None = None) -> TestSelection:
     if len(raw) > MAX_MOCK_BYTES:
         raise ValueError("Keep the mock file within 1 MiB.")
     try:
         data: object = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_fields)
     except RecursionError as error:
         raise ValueError("Too many nested fields in the mock file.") from error
+
+    if isinstance(data, dict) and set(data) == {"tests"}:
+        return _suite_selection(plan, data["tests"], selected)
+    if selected is not None:
+        raise ValueError("Use --test with a suite of named tests.")
+    return TestSelection([{"name": "Test", "case": mock_case(plan, data)}], True)
+
+
+def _suite_selection(plan: Plan, entries: object, selected: str | None) -> TestSelection:
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Add at least one named test to the suite.")
+    tests: list[NamedTest] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"name", "case"}:
+            raise ValueError("Supply a name and a case for every test.")
+        name: object = entry["name"]
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= MAX_TEST_NAME or not name.isprintable():
+            raise ValueError(f"Use 1–{MAX_TEST_NAME} printable characters for the test name.")
+        name = name.strip()
+        if name.casefold() in seen:
+            raise ValueError(f"Duplicate test name: {name}.")
+        seen.add(name.casefold())
+        if selected is not None and selected.casefold() != name.casefold():
+            continue
+        try:
+            case = mock_case(plan, entry["case"])
+        except ValueError as error:
+            raise ValueError(f"{name} — {error}") from error
+        tests.append({"name": name, "case": case})
+    if not tests:
+        raise ValueError(f"Unknown test: {selected}.")
+    return TestSelection(tests, False)
+
+
+def mock_case(plan: Plan, data: object) -> MockCase:
     if not isinstance(data, dict) or data.keys() - {"inputs", "steps", "expect"}:
         raise ValueError("Use a mock object with inputs, steps and optional expect.")
     inputs: object = data.get("inputs")
@@ -1017,7 +1142,7 @@ def read_mock(plan: Plan, raw: bytes) -> MockCase:
             raise ValueError(f"Step {key}: supply a list with at least one mock response.")
         case["steps"][key] = [_mock_reply(step, item) for item in items]
         if key not in answers and any(reply.get("answer") for reply in case["steps"][key]):
-            raise ValueError(f'Step {key}: use an empty answer to acknowledge this instruction.')
+            raise ValueError(f"Step {key}: use an empty answer to acknowledge this instruction.")
     if "expect" in data:
         case["expect"] = _mock_expectation(data["expect"])
     # Reject lone surrogate escapes before displaying any values or producing a trace.
@@ -1035,6 +1160,8 @@ class MockEvent(TypedDict):
     check: NotRequired[bool]
     error: NotRequired[str]
     retry: NotRequired[bool]
+    real_script: NotRequired[bool]
+    real_check: NotRequired[bool]
 
 
 class MockReport(TypedDict):
@@ -1044,10 +1171,121 @@ class MockReport(TypedDict):
     different_call: NotRequired[int]
 
 
+class TestError(TypedDict):
+    passed: Literal[False]
+    error: str
+
+
+class NamedResult(TypedDict):
+    name: str
+    result: MockReport | TestError
+
+
+class SuiteReport(TypedDict):
+    passed: bool
+    passed_count: int
+    failed_count: int
+    tests: list[NamedResult]
+
+
+TestReport: TypeAlias = MockReport | SuiteReport
+
+
 @dataclass(frozen=True, slots=True)
 class MockRequest:
     plan: Plan
-    case: MockCase
+    selection: TestSelection
+    # Only the caller can authorize a trusted source, never the JSON test data.
+    bundle: Path | dict[str, bytes] | None = None
+    control: TestControl = field(default_factory=TestControl)
+
+
+# Run only a staged file. The audit hook catches accidental online work in trusted code.
+# It is not a security sandbox. In particular, scripts can still use absolute file paths.
+_TEST_LAUNCHER: Final = b"""from pathlib import Path
+import runpy
+import sys
+
+
+def _offline(event: str, arguments: tuple[object, ...]) -> None:
+    if event.startswith("socket.") and event != "socket.__new__":
+        raise PermissionError("Network access is disabled in offline tests. Mock this operation.")
+    if event in ("subprocess.Popen", "os.system", "os.spawn", "os.posix_spawn", "os.exec",
+                 "os.fork", "os.startfile", "os.startfile/2"):
+        raise PermissionError("Child processes are disabled in offline tests. Mock this operation.")
+
+
+folder: Path = Path(__file__).resolve().parent / "scripts"
+script: Path = Path(sys.argv[1]).resolve()
+if script.parent != folder or script.suffix != ".py":
+    sys.exit("Expected a bundled Python file.")
+sys.addaudithook(_offline)
+sys.path.append(str(folder))
+sys.argv.pop(0)
+runpy.run_path(str(script), run_name="__main__")
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _TestWorkspace:
+    root: Path
+    control: TestControl
+
+    def script(self, step: Step, name: str, args: tuple[str, ...], stdin: str) -> Script:
+        path = _bundled_script(self.root, name)
+        timeout = step.timeout if step.timeout is not None else TEST_TIMEOUT_SECONDS
+        return Script(path, args, stdin, self.root / "work", timeout, step.shared, self.control)
+
+
+def _run_test_file(script: Script, state: Path) -> Result[bytes]:
+    launcher = script.directory.parent / "offline.py"
+    if not launcher.is_file() or launcher.resolve() != launcher:
+        return Failure("Missing offline test launcher.")
+    command = [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(launcher), str(script.path), *script.arguments]
+    return _capture(script, state, command)
+
+
+def _shared_sources(bundle: Path | dict[str, bytes]) -> dict[str, bytes]:
+    prefix = "scripts/shared/"
+    if isinstance(bundle, dict):
+        return {name.removeprefix(prefix): data for name, data in bundle.items() if name.startswith(prefix)}
+    folder = bundle / prefix
+    if not folder.is_dir() or folder.resolve() != folder:
+        raise ValueError("Missing or invalid shared module folder.")
+    modules: dict[str, bytes] = {}
+    for file in folder.glob("*.py"):
+        if file.is_symlink() or file.resolve() != file or not file.is_file():
+            raise ValueError(f"Invalid shared module: {file.name}")
+        modules[file.name] = file.read_bytes()
+    return modules
+
+
+def _stage_test(root: Path, bundle: Path | dict[str, bytes], names: set[str], shared: bool) -> None:
+    # Copy only authorized operations, never Python paths or source supplied by a test.
+    scripts = root / "scripts"
+    scripts.mkdir()
+    (root / "work").mkdir()
+    (root / "offline.py").write_bytes(_TEST_LAUNCHER)
+    for name in sorted(names):
+        target = scripts / _script_name(name)
+        if isinstance(bundle, Path):
+            target.write_bytes(_bundled_script(bundle, name).read_bytes())
+            continue
+        if name not in bundle:
+            raise ValueError(f"{name} is not implemented. Mock it or import the finished script.")
+        target.write_bytes(bundle[name])
+
+    if not shared:
+        return
+    modules = _shared_sources(bundle)
+    if "__init__.py" not in modules:
+        raise ValueError("Missing shared module initializer.")
+    folder = scripts / "shared"
+    folder.mkdir()
+    for filename, data in modules.items():
+        if Path(filename).name != filename or Path(filename).suffix != ".py" or ":" in filename:
+            raise ValueError("Invalid shared module name.")
+        (folder / filename).write_bytes(data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1065,16 +1303,66 @@ class _Accepted:
 
 
 class RunMockUseCase:
-    def Execute(self, request: MockRequest) -> Result[MockReport]:
-        # Simulate the complete path using only supplied values and in-memory progress.
-        try:
-            trace = self._replay(request.plan, request.case)
-        except ValueError as error:
-            return Failure(str(error))
+    def Execute(self, request: MockRequest) -> Result[TestReport]:
+        # Reject unapproved real Python before starting even the first test.
+        if request.bundle is None and real_files(request.plan, request.selection):
+            return Failure("This test requests real Python. Review the scripts and checks, then use --allow-real.")
 
-        # A blocked attempt can be the expected outcome of a failure test.
-        report = self._compare(trace, request.case.get("expect"))
+        # Keep the original single-case report and run named suites in file order.
+        if request.selection.single:
+            return self._one(request, request.selection.tests[0])
+        return self._suite(request)
+
+    def _suite(self, request: MockRequest) -> Result[SuiteReport]:
+        results: list[NamedResult] = []
+        remaining = MAX_SUITE_TRACE_BYTES
+        for test in request.selection.tests:
+            if request.control.stop.is_set():
+                return Failure("Test suite cancelled.")
+            run = self._one(request, test)
+            if request.control.stop.is_set():
+                return Failure("Test suite cancelled.")
+            outcome: MockReport | TestError
+            if isinstance(run, Failure):
+                outcome = {"passed": False, "error": run.reason}
+            else:
+                outcome = run.value
+            remaining -= len(json.dumps(outcome))
+            if remaining < 0:
+                return Failure("Suite reports exceed 16 MiB. Split the suite or reduce output sizes.")
+            results.append({"name": test["name"], "result": outcome})
+        passed = sum(item["result"]["passed"] for item in results)
+        failed = len(results) - passed
+        return Success({"passed": failed == 0, "passed_count": passed, "failed_count": failed, "tests": results})
+
+    def _one(self, request: MockRequest, test: NamedTest) -> Result[MockReport]:
+        request.control.progress.put(test["name"])
+        case = test["case"]
+        try:
+            trace = self._test(request, case)
+        except UnicodeDecodeError:
+            return Failure("Offline test reports require UTF-8 script output.")
+        except (OSError, ValueError) as error:
+            return Failure(str(error))
+        if request.control.stop.is_set():
+            return Failure("Test cancelled.")
+
+        report = self._compare(trace, case.get("expect"))
         return Success(report)
+
+    def _test(self, request: MockRequest, case: MockCase) -> "_Replay":
+        names = _real_files(request.plan, case)
+        if not names:
+            return self._replay(request.plan, case, None, request.control)
+        if request.bundle is None:
+            raise ValueError("Real Python was not approved.")
+
+        # A retry shares this test's state. A different test always starts clean.
+        with tempfile.TemporaryDirectory(prefix="teddypath-test-") as temp:
+            folder = Path(temp).resolve()
+            _stage_test(folder, request.bundle, names, request.plan.steps[0].shared)
+            workspace = _TestWorkspace(folder, request.control)
+            return self._replay(request.plan, case, workspace, request.control)
 
     def _compare(self, trace: "_Replay", expected: MockOutcome | None) -> MockReport:
         actual = trace.actual
@@ -1087,14 +1375,24 @@ class RunMockUseCase:
         if not report["passed"] or "calls" not in expected:
             return report
         for visit, (wanted, received) in enumerate(zip(expected["calls"], actual["calls"]), 1):
-            if wanted == received:
+            if self._matches(wanted, received, trace.events[visit-1]):
                 continue
             report["passed"] = False
             report["different_call"] = visit
             break
         return report
 
-    def _replay(self, plan: Plan, case: MockCase) -> "_Replay":
+    def _matches(self, wanted: MockCall, received: MockCall, event: MockEvent) -> bool:
+        # Older saved expectations compare only arguments and check data. New ones can
+        # also assert a real intermediate result, even when no later card consumes it.
+        if "stdout" in wanted and wanted["stdout"] != event.get("stdout"):
+            return False
+        return (wanted["inputs"] == received["inputs"] and wanted.get("stdin") == received.get("stdin")
+                and wanted.get("previous") == received.get("previous"))
+
+    def _replay(
+        self, plan: Plan, case: MockCase, workspace: _TestWorkspace | None, control: TestControl,
+    ) -> "_Replay":
         state: State = {"plan": plan.identity, "index": 0, "values": case["inputs"]}
         counts: dict[str, int] = {}
         events: list[MockEvent] = []
@@ -1102,6 +1400,8 @@ class RunMockUseCase:
         remaining = MAX_TRACE_BYTES
         budget = max(MAX_AUTO_STEPS, len(plan.steps)) + sum(len(items) - 1 for items in case["steps"].values())
         while state["index"] < len(plan.steps):
+            if control.stop.is_set():
+                raise ValueError("Test cancelled.")
             if len(events) >= budget:
                 raise ValueError("Mock step limit reached. Add a response that exits the repeated route.")
             step = plan.steps[state["index"]]
@@ -1109,7 +1409,7 @@ class RunMockUseCase:
             visit = counts.get(step.key, 0)
             counts[step.key] = visit + 1
             reply = items[min(visit, len(items) - 1)]
-            result = self._attempt(plan, state, reply, previous)
+            result = self._attempt(plan, state, reply, previous, workspace)
             event = result.event
             if isinstance(result, _Blocked):
                 event["error"] = result.reason
@@ -1127,7 +1427,7 @@ class RunMockUseCase:
         return _replay_result(events, None)
 
     def _attempt(
-        self, plan: Plan, state: State, reply: MockReply, previous: str,
+        self, plan: Plan, state: State, reply: MockReply, previous: str, workspace: _TestWorkspace | None,
     ) -> _Accepted | _Blocked:
         index = state["index"]
         step = plan.steps[index]
@@ -1139,14 +1439,17 @@ class RunMockUseCase:
         if "error" in reply:
             return _Blocked("script", reply["error"], event)
 
-        if "stdout" in reply:
-            event["stdout"] = reply["stdout"]
-            output = _script_output(reply["stdout"].encode("utf-8"), step, _terminal_output(plan, index))
+        if reply.get("script") == "real":
+            event["real_script"] = True
+        if step.execute is not None:
+            output = self._script_result(step, reply, arguments, workspace, _terminal_output(plan, index))
         else:
             event["answer"] = reply["answer"] if _answer_name(plan, index) else ""
             output = Success(StepOutput(event["answer"], None))
         if isinstance(output, Failure):
-            return _Blocked("output", output.reason, event)
+            return _Blocked("script", output.reason, event)
+        if output.value.stdout is not None:
+            event["stdout"] = output.value.stdout.decode("utf-8")
 
         text = output.value.text
         if _answer_name(plan, index) and not text.strip():
@@ -1154,16 +1457,48 @@ class RunMockUseCase:
         missing = _require_output(step, text)
         if missing is not None:
             return _Blocked("output", missing.reason, event)
+        if step.verify is not None and reply["check"] == "real":
+            event["real_check"] = True
+        checked: Result[None] = Success(None)
         if step.verify is not None:
             event["stdin"] = text
-            event["check"] = reply["check"]
-        if event.get("check") is False:
-            return _Blocked("check", "Mock check rejected the result.", event)
+            checked = self._check(step, reply, arguments, text, workspace)
+            event["check"] = isinstance(checked, Success)
+        if isinstance(checked, Failure):
+            return _Blocked("check", checked.reason, event)
 
         advanced = _advance_state(state, step.output, text, link)
         if isinstance(advanced, Failure):
             return _Blocked("route", advanced.reason, event)
         return _Accepted(advanced.value, text, event)
+
+    def _script_result(
+        self, step: Step, reply: MockReply, arguments: tuple[str, ...], workspace: _TestWorkspace | None, final: bool,
+    ) -> Result[StepOutput]:
+        if "stdout" in reply:
+            return _script_output(reply["stdout"].encode("utf-8"), step, final)
+        if workspace is None or step.execute is None or reply.get("script") != "real":
+            return Failure("Missing script response.")
+        script = workspace.script(step, step.execute, arguments, "")
+        captured = _run_script(script)
+        if isinstance(captured, Failure):
+            return captured
+        return _script_output(captured.value, step, final)
+
+    def _check(
+        self, step: Step, reply: MockReply, arguments: tuple[str, ...], text: str, workspace: _TestWorkspace | None,
+    ) -> Result[None]:
+        if reply["check"] is True:
+            return Success(None)
+        if reply["check"] is False:
+            return Failure("Mock check rejected the result.")
+        if workspace is None or step.verify is None:
+            return Failure("Missing check response.")
+        script = workspace.script(step, step.verify, arguments, text)
+        verified = _run_script(script)
+        if isinstance(verified, Failure):
+            return verified
+        return Success(None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1182,6 +1517,8 @@ def _replay_result(events: list[MockEvent], blocked: str | None) -> _Replay:
             call["previous"] = event["previous"]
         if "stdin" in event:
             call["stdin"] = event["stdin"]
+        if event.get("real_script") and "stdout" in event:
+            call["stdout"] = event["stdout"]
         calls.append(call)
     return _Replay(events, {"path": path, "stdout": stdout, "blocked": blocked, "calls": calls})
 
@@ -1301,6 +1638,8 @@ class Arguments(argparse.Namespace):
     values: list[str]
     template: bool
     case: Path | None
+    allow_real: bool
+    test: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1354,8 +1693,11 @@ class RunSkillCommand:
         config = commands.add_parser("config", help="Show or save local input paths for this skill folder.")
         config.add_argument("--clear", action="store_true", help="Forget this folder's saved paths.")
         config.add_argument("values", nargs="*", metavar="name=path")
-        mock = commands.add_parser("mock", help="Test offline with sample values. No skill code runs.")
+        mock = commands.add_parser("mock", allow_abbrev=False, help="Run an offline test or named suite.")
         mock.add_argument("--template", action="store_true", help="Write a new mock JSON file or print it to stdout.")
+        mock.add_argument("--allow-real", action="store_true",
+                          help="Allow explicitly selected trusted scripts and checks to run in temporary folders.")
+        mock.add_argument("--test", metavar="NAME", help="Run only the named test in a suite.")
         mock.add_argument("case", type=Path, nargs="?", metavar="FILE", help="Mock JSON file to create or replay.")
         start = commands.add_parser("start")
         start.add_argument("--directory", type=Path)
@@ -1365,7 +1707,7 @@ class RunSkillCommand:
         follow.add_argument("values", nargs="*")
         return parser.parse_args(argv, namespace=Arguments())
 
-    def _dispatch(self, args: Arguments) -> Result[str | bytes | MockReport]:
+    def _dispatch(self, args: Arguments) -> Result[str | bytes | TestReport]:
         if args.action == "history":
             return self._list_runs()
 
@@ -1392,16 +1734,18 @@ class RunSkillCommand:
         except (OSError, ValueError) as error:
             return Failure(str(error))
 
-    def _mock(self, plan: Plan, args: Arguments) -> Result[str | MockReport]:
+    def _mock(self, plan: Plan, args: Arguments) -> Result[str | TestReport]:
+        if args.template and (args.allow_real or args.test is not None):
+            return Failure("Use --template without execution options.")
         if args.template:
             return self._write_template(plan, args.case)
         if args.case is None:
             return Failure("Provide a mock JSON file or use mock --template FILE to create one.")
 
         with args.case.open("rb") as source:
-            case = read_mock(plan, source.read(MAX_MOCK_BYTES + 1))
-        request = MockRequest(plan, case)
-        # Replay in memory without opening a live run or consulting the profile.
+            selected = read_mock(plan, source.read(MAX_MOCK_BYTES + 1), args.test)
+        request = MockRequest(plan, selected, ROOT if args.allow_real else None)
+        # Exercise the selected tests without opening a live run or consulting the profile.
         return self.run_mock.Execute(request)
 
     def _write_template(self, plan: Plan, file: Path | None) -> Result[str]:
@@ -1543,7 +1887,7 @@ class RunSkillCommand:
         hint = f"\nOptional corrections on next: {arguments}" if arguments else ""
         return Failure(f"{plan.steps[index].name} — {reason}{hint}\nRun directory: {directory}")
 
-    def _report(self, result: Result[str | bytes | MockReport]) -> int:
+    def _report(self, result: Result[str | bytes | TestReport]) -> int:
         if isinstance(result, Failure):
             print(f"BLOCKED: {result.reason}", file=sys.stderr)
             return 1

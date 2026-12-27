@@ -85,7 +85,7 @@ class Library:
     def browse(self, value: object, folder: str | None = None) -> dict[str, object]:
         if folder is None:
             self._refresh_drafts()
-        request = BrowseRequest(location(value), self.skills, folder)
+        request = BrowseRequest(location(value), self.skills, folder, self.file.parent)
         browse = BrowseLibraryUseCase()
         # List the selected library or open an external copy
         listing = browse.Execute(request)
@@ -101,6 +101,15 @@ class Library:
             raise planned.cause or ValueError(planned.reason)
 
         return planned.value
+
+    def test_board(self, data: dict[str, object]) -> Skill:
+        """Resolve a saved board by identity, never by a test file's path or source."""
+        selected = location(self.saved_location())
+        self._refresh_drafts()
+        current = self._find(selected.project, data.get("id"))
+        if current["revision"] != data.get("revision") or current["index"] is not None:
+            raise ValueError("The saved board changed. Reopen it before testing.")
+        return current
 
     def change(self, action: str, data: dict[str, object]) -> dict[str, object]:
         selected = location(self.saved_location())

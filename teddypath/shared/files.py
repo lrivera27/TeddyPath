@@ -23,6 +23,11 @@ def linked(path: Path) -> bool:
 
 def write_json(file: Path, value: object) -> bytes:
     data = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    replace_bytes(file, data)
+    return data
+
+
+def replace_bytes(file: Path, data: bytes) -> None:
     file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp = file.with_suffix(f".{uuid4()}.tmp")
 
@@ -31,5 +36,3 @@ def write_json(file: Path, value: object) -> bytes:
         temp.replace(file)
     finally:
         temp.unlink(missing_ok=True)
-
-    return data

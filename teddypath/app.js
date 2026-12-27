@@ -235,13 +235,15 @@ function stepPreviewIcons(types, count) {
   return strip
 }
 
-function libraryItem(name, description, status, count, action, types = []) {
+function libraryItem(name, description, status, count, action, types = [], testCount = 0) {
   const item = el('button', 'library-item')
   item.dataset.search = (name + ' ' + description).toLocaleLowerCase()
   const top = el('span', 'row split-row')
   const tag = status === 'Saved' ? 'saved' : status.startsWith('Draft') ? 'draft' : ''
   top.append(stepPreviewIcons(types, count), el('span', 'tag ' + tag, status))
   const bottom = el('span', 'path', count ? stepCount(count) : 'SKILL.md')
+  if (testCount) bottom.append(el('span', '', '· ' + testCount + (testCount === 1 ? ' test' : ' tests')))
+  if (testCount === null) bottom.append(el('span', '', '· Suite unavailable'))
   bottom.append(icon('arrow'))
   item.append(top, el('strong', '', name), el('p', '', description), bottom)
   item.onclick = () => perform(action)
@@ -281,7 +283,7 @@ function renderLibrary(data) {
   const items = data.items.map(item => {
     const status = item.mode !== 'edit' ? 'Preview' : item.pending ? 'Draft changes' : item.installed ? 'Saved' : 'Draft'
     const card = libraryItem(item.name, item.description || 'Use when asked for ' + item.name + '.', status, item.count,
-      async () => openSkill(await send('inspect', {id:item.id})), item.kinds)
+      async () => openSkill(await send('inspect', {id:item.id})), item.kinds, item.test_count)
     card.dataset.key = 'skill:' + item.id
     return card
   })
@@ -303,8 +305,12 @@ function renderLibrary(data) {
 }
 
 function home() {
-  if (!library || (dirty && !confirm('Discard unsaved changes and return to My skills?'))) return
+  if (!library || ((dirty || state?.testsEdited) && !confirm('Discard unsaved changes and return to My skills?'))) return
   perform(async () => showLibrary(await browse(project)))
+}
+
+function discardTestEdits() {
+  return !state?.testsEdited || confirm('Discard unsaved test changes? To keep them, cancel and choose Save suite in Test offline.')
 }
 
 function newSkill() {
@@ -402,6 +408,7 @@ function openSkill(data, index = -1) {
 }
 
 function saveStatus() {
+  id('test-offline').classList.toggle('edited', Boolean(state.testsEdited))
   id('save-state').textContent = dirty ? 'Unsaved changes' : pendingLayout ? 'Saving layout…' :
     state.pending ? 'Draft changes' : state.installed ? 'Saved' : state.id ? 'Draft saved' : 'New skill'
   id('sync').hidden = !state.installed || state.pending || dirty
@@ -720,6 +727,7 @@ function lockEditor(locked) {
 
 onClick('sync', () => perform(async () => {
   if (dirty) return notify('Save your edits before importing.', true)
+  if (!discardTestEdits()) return
   const index = selected
   lockEditor(true)
   id('save-state').textContent = 'Importing scripts…'
@@ -937,6 +945,7 @@ onClick('save-options', () => saveMenu(id('save-menu').hidden))
 document.addEventListener('click', e => { if (!e.target.closest('#save-options')) saveMenu(false) })
 
 async function save(action, label = '') {
+  if (action === 'preview' && !discardTestEdits()) return
   const needsValidation = action !== 'draft' || !state.name.trim()
   if (needsValidation && (!plan || plan.error) && !await checkPlan(true)) return
   const data = {...draftData(), ...identity(), project, label}
@@ -1126,7 +1135,7 @@ function refreshPaused() {
 
 async function refresh() {
   if (refreshing || !library || (state && !state.id) || refreshPaused()) return
-  if (dirty && state?.revision === conflictingRevision) return
+  if ((dirty || state?.testsEdited) && state?.revision === conflictingRevision) return
   const previous = state, revision = previous?.revision, folder = project, listing = library
   refreshing = true
   try {
@@ -1138,7 +1147,7 @@ async function refresh() {
       return
     }
     if (data.revision === state.revision) return
-    if (dirty) {
+    if (dirty || state.testsEdited) {
       conflictingRevision = revision
       return notify('This skill changed in another window. Copy your edits before reloading.', true)
     }
@@ -1150,7 +1159,7 @@ async function refresh() {
   }
 }
 window.addEventListener('beforeunload', e => {
-  if (dirty || pendingLayout || editingCode()) {
+  if (dirty || state?.testsEdited || pendingLayout || editingCode()) {
     e.preventDefault()
     e.returnValue = true
   }
@@ -1162,7 +1171,7 @@ setInterval(refresh, REFRESH_MS)
 setInterval(() => api('/alive').catch(() => {}), 30000)
 perform(initialize)
 
-// Offline tests use a separate, portable data file. Only the runner decides which steps are visited.
+// Keep named cases and reports outside the editable skill. Only the runner chooses the path.
 ;(() => {
   const dialog = id('mock-dialog')
   const fileLimit = 1024 * 1024
@@ -1170,30 +1179,49 @@ perform(initialize)
   const hint = note.textContent
   const sessions = new WeakMap()
   const otherResult = new WeakMap()
+  const sampleChecks = new WeakMap()
   const keyFor = (step, i) => step.stepId || String(i+1)
-  let defaults, example, cards, draft
+  let defaults, example, cards, draft, tests, active, version, edited
+  let locked = false, job = ''
 
-  function restoreSamples() {
+  function restoreSamples(test, previous) {
+    if (test.problem) return test
     const sample = structuredClone(defaults)
-    const previous = sessions.get(state)
-    if (!previous) return sample
     for (const key of Object.keys(sample.inputs)) {
-      if (Object.hasOwn(previous.inputs, key)) sample.inputs[key] = previous.inputs[key]
+      if (Object.hasOwn(test.case.inputs, key)) sample.inputs[key] = test.case.inputs[key]
     }
     for (const [key, card] of cards) {
-      const saved = previous.responses.get(card.step)
-      if (saved?.shape === card.shape) sample.steps[key] = saved.replies
+      const saved = previous.keys.get(card.step)
+      if (saved?.shape === card.shape) sample.steps[key] = test.case.steps[saved.key]
     }
-    if (previous.expect) sample.expect = previous.expect
-    return sample
+    if (test.case.expect) sample.expect = test.case.expect
+    return {name:test.name, case:sample}
   }
 
+  dialog.oncancel = event => { if (locked) event.preventDefault() }
   dialog.onclose = () => {
-    const responses = new Map()
-    for (const [key, card] of cards) {
-      responses.set(card.step, {shape:card.shape, replies:example.steps[key]})
+    const keys = new Map()
+    for (const [key, card] of cards) keys.set(card.step, {shape:card.shape, key})
+    sessions.set(state, {tests, active, version, edited, keys, draft:JSON.stringify(draft)})
+  }
+
+  async function openSuite() {
+    const previous = sessions.get(state)
+    const saved = state.id ? await api('/mock/suite', {...draft, ...identity()}) : {tests:[], version:''}
+    const sameBoard = previous?.draft === JSON.stringify(draft)
+    if (previous && (previous.edited || sameBoard && previous.version === saved.version)) {
+      version = previous.version
+      edited = previous.edited
+      tests = sameBoard ? previous.tests : previous.tests.map(test => restoreSamples(test, previous))
+      selectTest(previous.active)
+      if (version !== saved.version) message('Saved tests changed elsewhere. Export your edits before reloading.', true)
+      return
     }
-    sessions.set(state, {inputs:example.inputs, expect:example.expect, responses})
+    version = saved.version
+    edited = false
+    tests = saved.tests
+    if (!tests.length) tests.push({name:'Test 1', case:structuredClone(defaults)})
+    selectTest(0)
   }
 
   onClick('test-offline', () => perform(async () => {
@@ -1208,12 +1236,12 @@ perform(initialize)
         const shape = [step.kind, step.verify !== null, Boolean(first.answer)].join('/')
         return [key, {step, index:i, shape}]
       }))
-      showSamples(restoreSamples())
+      await openSuite()
     } finally {
       lockEditor(false)
     }
     dialog.showModal()
-    if (selected > 0) id('mock-steps').children[selected].scrollIntoView({block:'nearest'})
+    if (selected > 0) id('mock-steps').children[selected]?.scrollIntoView({block:'nearest'})
   }))
 
   function message(text = hint, error = false) {
@@ -1221,7 +1249,118 @@ perform(initialize)
     note.textContent = text
   }
 
-  function clearResults() {
+  function realNames(cases) {
+    const names = new Set()
+    for (const test of cases) {
+      if (test.problem) continue
+      for (const [key, replies] of Object.entries(test.case.steps)) {
+        const number = cards.get(key).index + 1
+        if (replies.some(r => r.script === 'real')) names.add('scripts/step-' + number + '.py')
+        if (replies.some(r => r.check === 'real')) names.add('scripts/check-' + number + '.py')
+      }
+    }
+    return [...names].sort()
+  }
+
+  function suiteControls() {
+    state.testsEdited = edited
+    id('test-offline').classList.toggle('edited', edited)
+    const current = tests[active]
+    const stale = tests.some(t => t.problem)
+    const passed = tests.filter(t => t.report?.passed).length
+    const failed = tests.filter(t => t.report && !t.report.passed).length
+    id('suite-heading').textContent = 'Tests (' + tests.length + ')'
+    id('suite-summary').textContent = passed + ' passed · ' + failed + ' failed'
+    id('suite-state').textContent = edited ? 'Unsaved tests' : version ? 'Saved locally' : ''
+    id('suite-store').disabled = stale || (!tests.length && !version)
+    id('suite-store').replaceChildren(icon('save'), dirty || !state.id ? 'Save draft & suite' : 'Save suite')
+    id('suite-run').disabled = !tests.length || stale
+    id('suite-export').disabled = !tests.length
+    id('mock-save').disabled = !current
+    id('mock-run').disabled = !current || Boolean(current.problem)
+    id('mock-setup').hidden = !current
+    id('suite-duplicate').disabled = Boolean(current?.problem)
+    const rows = tests.map((test, i) => {
+      const item = el('button', 'test-row')
+      item.setAttribute('aria-pressed', active === i)
+      const result = test.report
+      const status = test.problem ? 'Needs review' : !result ? 'Not run' : result.passed ? 'Passed' : 'Failed'
+      const label = el('span', test.problem || result && !result.passed ? 'problem' : result ? 'pass' : 'muted', status)
+      const detail = el('span', 'row split-row')
+      detail.append(label)
+      if (realNames([test]).length) detail.append(el('span', 'real-tag', 'Real Python'))
+      item.append(el('strong', '', test.name || 'Unnamed test'), detail)
+      item.onclick = () => selectTest(i)
+      return item
+    })
+    id('suite-list').replaceChildren(...rows)
+    const names = current ? realNames([current]) : []
+    id('mock-mode').hidden = !current || !!current.problem || !state.steps.some(s => s.verify || s.kind === 'script' && !s.describe)
+    id('mock-mode').replaceChildren(icon('python'), names.length ? 'Mock all' : 'Use real Python')
+    id('mock-config').textContent = names.length ?
+      'Real Python · ' + names.map(path => path.split('/').pop()).join(', ') : 'All steps use sample data.'
+    id('mock-config').classList.toggle('real', !!names.length)
+  }
+
+  function selectTest(index) {
+    active = index
+    const test = tests[index]
+    suiteControls()
+    message()
+    if (!test || test.problem) {
+      id('test-name').value = test?.name ?? ''
+      id('mock-inputs').replaceChildren()
+      id('mock-steps').replaceChildren()
+      id('mock-expectation').replaceChildren()
+      id('mock-trace').replaceChildren()
+      id('mock-status').replaceChildren(el('h3', '', test ? 'Test needs review' : 'No tests yet'),
+        el('p', 'hint', test ? test.problem + ' Save JSON to keep a copy, then reset samples or open a replacement.' :
+          'Choose New test to create a test for this skill.'))
+      return
+    }
+    id('test-name').value = test.name
+    showSamples(test.case)
+    if (test.report) showReport(test.report, false)
+  }
+
+  function newName(base) {
+    const used = new Set(tests.map(t => t.name.trim().toLowerCase()))
+    let number = 1
+    while (used.has((base + ' ' + number).toLowerCase())) number++
+    return base + ' ' + number
+  }
+  function addTest(sample, name) {
+    tests.push({name, case:structuredClone(sample)})
+    edited = true
+    selectTest(tests.length - 1)
+    id('test-name').select()
+    id('suite-list').lastChild.scrollIntoView({block:'nearest'})
+  }
+  onClick('suite-new', () => addTest(defaults, newName('Test')))
+  onClick('suite-duplicate', () => addTest(example, newName(tests[active].name.slice(0,66) + ' copy')))
+  onClick('suite-remove', () => {
+    if (!confirm('Remove “' + tests[active].name + '” from this suite?')) return
+    tests.splice(active, 1)
+    edited = true
+    selectTest(Math.max(0, Math.min(active, tests.length - 1)))
+  })
+  id('test-name').oninput = event => {
+    tests[active].name = event.target.value
+    edited = true
+    suiteControls()
+  }
+  function replaceCase(sample) {
+    if (!tests.length) return addTest(sample, 'Test 1')
+    tests[active] = {name:tests[active].name, case:sample}
+    edited = true
+    selectTest(active)
+  }
+  function clearResults(changed = true) {
+    if (changed) {
+      edited = true
+      delete tests[active].report
+      suiteControls()
+    }
     message()
     id('mock-trace').replaceChildren()
     const title = example.expect ? 'Ready to compare' : 'Ready to test'
@@ -1251,7 +1390,7 @@ perform(initialize)
       drawReplies(key)
     }
     showExpectation()
-    clearResults()
+    clearResults(false)
     id('mock-setup').scrollTop = id('mock-results').scrollTop = 0
   }
 
@@ -1332,10 +1471,47 @@ perform(initialize)
     return details
   }
 
+  function scriptModeFor(reply) {
+    if (reply.script === 'real') return 'real'
+    return 'error' in reply ? 'error' : 'stdout'
+  }
+  function switchResponse(key, reply, mode) {
+    const original = defaults.steps[key][0]
+    const variants = otherResult.get(reply) ?? new Map()
+    variants.set(scriptModeFor(reply), reply)
+    if (mode === 'real') variants.set('previous', scriptModeFor(reply))
+    const next = variants.get(mode) ?? (mode === 'error' ? {error:'Script failed'} :
+      mode === 'real' ? {script:'real'} : {...original})
+    if (mode !== 'error' && 'check' in original) next.check = reply.check ?? next.check ?? original.check
+    if (sampleChecks.has(reply)) sampleChecks.set(next, sampleChecks.get(reply))
+    otherResult.set(next, variants)
+    return next
+  }
+  onClick('mock-mode', () => {
+    const real = !realNames([tests[active]]).length
+    for (const [key, card] of cards) {
+      example.steps[key] = example.steps[key].map(item => {
+        let reply = item
+        if (real && card.step.kind === 'script' && !card.step.describe) reply = switchResponse(key, item, 'real')
+        if (!real && item.script === 'real') reply = switchResponse(key, item, otherResult.get(item)?.get('previous') || 'stdout')
+        if (real && 'check' in reply) sampleChecks.set(reply, reply.check)
+        if (real && 'check' in reply) reply.check = 'real'
+        if (!real && reply.check === 'real') reply.check = sampleChecks.get(item) ?? true
+        return reply
+      })
+      drawReplies(key)
+    }
+    clearResults()
+  })
+
   function drawReplies(key) {
     const {step, body} = cards.get(key)
     const replies = example.steps[key]
     const original = defaults.steps[key][0]
+    const summary = body.parentElement.querySelector('.muted, .real-tag')
+    const live = replies.some(r => r.script === 'real' || r.check === 'real')
+    summary.className = live ? 'real-tag' : 'muted'
+    summary.textContent = live ? 'Real Python' : step.kind === 'script' ? 'Mock' : 'Model'
     const names = inputNames(step)
     const bindings = [names.length && 'Takes ' + names.join(', '), step.output && 'Produces ' + step.output].filter(Boolean)
     body.replaceChildren(sourceDetails(step))
@@ -1349,10 +1525,10 @@ perform(initialize)
       const line = el('div', 'row')
       line.append(el('b', 'grow', replies.length === 1 ? 'Response' : 'Response ' + (i+1)))
       if (step.kind === 'script') {
-        const mode = 'error' in reply ? 'error' : 'stdout'
-        line.append(selectField('Script result', [['stdout','Return output'],['error','Fail script']], mode, next => {
-          replies[i] = otherResult.get(reply) ?? (next === 'error' ? {error:'Script failed'} : {...original})
-          otherResult.set(replies[i], reply)
+        const choices = [['stdout','Mock output'],['error','Fail script']]
+        if (!step.describe || reply.script === 'real') choices.push(['real','Run real script'])
+        line.append(selectField('Script result', choices, scriptModeFor(reply), next => {
+          replies[i] = switchResponse(key, reply, next)
           drawReplies(key)
         }))
       }
@@ -1373,11 +1549,17 @@ perform(initialize)
       }
       if ('error' in reply) group.append(textField('Error message', reply, 'error'))
       if ('stdout' in reply) group.append(outputField(reply))
+      if (reply.script === 'real') group.append(el('p', 'hint real', 'The script supplies its actual stdout.'))
       if ('answer' in reply) group.append(textField('Model answer', reply, 'answer'))
       if ('check' in reply) {
         const check = el('label', 'row', 'Python check')
-        check.append(selectField('Python check', [['pass','Pass'],['fail','Fail']], reply.check ? 'pass' : 'fail',
-          value => { reply.check = value === 'pass' }))
+        const mode = reply.check === 'real' ? 'real' : reply.check ? 'pass' : 'fail'
+        const options = [['pass','Mock pass'],['fail','Mock failure'],['real','Run real check']]
+        check.append(selectField('Python check', options, mode, value => {
+          if (value === 'real') sampleChecks.set(reply, reply.check)
+          reply.check = value === 'real' ? 'real' : value === 'pass'
+          drawReplies(key)
+        }))
         group.append(check)
       }
       body.append(group)
@@ -1385,10 +1567,14 @@ perform(initialize)
     const add = el('button', 'link', 'Add response')
     add.prepend(icon('plus'))
     add.onclick = () => {
-      replies.push({...original})
+      const last = replies.at(-1)
+      const next = last.script === 'real' ? {...last} : {...original}
+      if (last.check === 'real') next.check = 'real'
+      replies.push(next)
       drawReplies(key)
       clearResults()
-      body.querySelector('.mock-reply:last-of-type textarea').focus()
+      const added = body.querySelector('.mock-reply:last-of-type')
+      ;(added.querySelector('textarea') ?? added.querySelector('select')).focus()
     }
     body.append(add, el('p', 'hint', 'Each visit or retry takes the next response. The last repeats on later visits.'))
   }
@@ -1420,7 +1606,32 @@ perform(initialize)
     return summary
   }
 
-  function showReport(report) {
+  function captureScript(key, trace) {
+    const visits = trace.filter(event => event.step === key)
+    const replies = example.steps[key]
+    const recorded = visits.map((event, i) => {
+      const reply = replies[Math.min(i, replies.length-1)]
+      if (!event.real_script) return structuredClone(reply)
+      if (!('stdout' in event)) return {error:event.error}
+      const sample = {stdout:event.stdout}
+      if ('check' in reply) sample.check = reply.check
+      return sample
+    })
+    example.steps[key] = recorded.concat(replies.slice(visits.length))
+    drawReplies(key)
+    clearResults()
+    const card = cards.get(key).body.parentElement
+    card.open = true
+    card.scrollIntoView({block:'nearest'})
+    message('Recorded script responses for ' + visitName(key) + '. Review the values before saving.')
+  }
+
+  function showReport(report, focus = true) {
+    if (report.error) {
+      id('mock-status').replaceChildren(labeled('mock-title problem', 'alert', 'Test failed'), el('p', 'hint', report.error))
+      id('mock-trace').replaceChildren()
+      return
+    }
     const {passed, actual, trace} = report
     const status = id('mock-status')
     const text = example.expect ? (passed ? 'Matches expected result' : 'Result differs from expected') :
@@ -1430,7 +1641,7 @@ perform(initialize)
     if (actual.blocked) status.append(el('p', 'hint', trace.at(-1).error))
     if (report.different_call) {
       const key = trace[report.different_call-1].step
-      status.append(el('p', 'hint problem', 'Inputs differ at ' + visitName(key) + ' on visit ' + report.different_call + '.'))
+      status.append(el('p', 'hint problem', 'Values differ at ' + visitName(key) + ' on visit ' + report.different_call + '.'))
     }
     if (!example.expect) {
       const keep = el('button', 'link', 'Use as expected result')
@@ -1446,22 +1657,32 @@ perform(initialize)
       block.open = differs || Boolean(event.error) || trace.length === 1
       const summary = cardSummary(card)
       const badge = differs ? 'Mismatch' : event.error ? event.retry ? 'Retried' : 'Blocked' :
-        event.check ? 'Check passed' : 'Complete'
+        event.real_script && event.real_check ? 'Real script & check' : event.real_script ? 'Real script' :
+        event.real_check ? 'Real check' : 'Simulated'
       summary.querySelector('.muted').replaceWith(el('span', differs || event.error ? 'problem' : 'pass', badge))
       block.append(summary)
       const details = el('div', 'mock-event')
       const show = (name, value) => details.append(el('b', '', name), el('pre', '', JSON.stringify(value)))
       if (differs) {
         show('Expected call', example.expect.calls[index])
-        show('Actual call', actual.calls[index])
+        const received = {...actual.calls[index]}
+        if ('stdout' in example.expect.calls[index] && 'stdout' in event) received.stdout = event.stdout
+        show('Actual call', received)
       }
       if (Object.keys(event.inputs).length) show('Inputs in argument order', event.inputs)
       if ('previous' in event) show('Previous result', event.previous)
-      if ('stdout' in event) show('Script output', event.stdout)
+      if ('stdout' in event) show(event.real_script ? 'Real script output' : 'Mock output', event.stdout)
       if ('answer' in event) show('Model answer', event.answer || 'Acknowledged')
-      if ('check' in event) show(event.check ? 'Check passed with stdin' : 'Check failed with stdin', event.stdin)
+      if ('check' in event) show((event.real_check ? 'Real' : 'Mock') + ' check ' +
+        (event.check ? 'passed' : 'failed') + ' with stdin', event.stdin)
       if (event.error) details.append(el('p', 'problem', event.error))
-      const edit = el('button', 'link', 'Edit mock')
+      if (event.real_script) {
+        const capture = el('button', 'link', 'Use results as mocks')
+        capture.title = 'Replace this script’s recorded visits with their outputs and failures. Keep checks unchanged.'
+        capture.onclick = () => captureScript(event.step, trace)
+        details.append(capture)
+      }
+      const edit = el('button', 'link', 'Edit response')
       edit.onclick = () => {
         card.body.parentElement.open = true
         card.body.parentElement.querySelector('summary').focus()
@@ -1472,40 +1693,140 @@ perform(initialize)
       events.append(block)
     }
     id('mock-results').scrollTop = 0
-    id('mock-results').focus({preventScroll:true})
+    if (focus) id('mock-results').focus({preventScroll:true})
   }
 
-  async function submit(path, contents) {
-    if (dialog.inert) return
-    dialog.inert = true
+  function suiteData() {
+    return {tests:tests.map(test => ({name:test.name.trim(), case:test.original ?? test.case}))}
+  }
+
+  function working(value) {
+    locked = value
+    dialog.querySelector('header').inert = value
+    dialog.querySelector('.mock-body').inert = value
+    for (const name of ['mock-run','suite-run','suite-store']) id(name).hidden = value
+    id('mock-stop').hidden = !value || !job
+    id('mock-stop').disabled = false
+  }
+
+  async function finishRun(result) {
+    while (result.job) {
+      job = result.job
+      id('mock-stop').hidden = false
+      message('Running ' + Math.max(result.number, 1) + ' of ' + result.total + ' · ' + (result.current || 'Starting Python…'))
+      await new Promise(resolve => setTimeout(resolve, 100))
+      result = await api('/mock/status', {job})
+    }
+    return result
+  }
+
+  async function runSelection(all) {
+    const cases = all ? tests : [tests[active]]
+    const approved = realNames(cases)
+    if (approved.length) {
+      const saveNote = dirty || !state.id ? 'Your current board will be saved as a local draft first.\n\n' : ''
+      const modules = state.steps.flatMap(step => Object.keys(step.modules).map(name => 'shared/' + name + '.py'))
+      const files = approved.map(path => path.slice('scripts/'.length)).concat(modules)
+      const warning = 'Run real Python for ' + (all ? 'this suite' : 'this test') + '?\n\n' + saveNote +
+        'Only run trusted code. Real Python can read and change local files. Each test uses a temporary folder. ' +
+        'Standard network calls and child processes are blocked.\n\n' + files.join(', ')
+      if (!confirm(warning)) return
+      if (dirty || !state.id) await save('draft')
+    }
+    const mock = JSON.stringify(all ? suiteData() : example)
+    for (const test of cases) delete test.report
+    clearResults(false)
+    suiteControls()
+    message('Running ' + (all ? 'suite…' : 'test…'))
+    let result
     try {
-      const result = await api(path === 'run' ? '/mock/run' : '/mock/load', {...draft, mock:contents})
-      if (!dialog.open) return
-      dialog.inert = false
-      message()
-      if (path === 'run') showReport(result)
-      if (path === 'load') showSamples(result)
-      if (path === 'save') download(result)
+      const started = await api('/mock/run', {...draft, ...identity(), mock, approved})
+      result = await finishRun(started)
+    } catch (error) {
+      id('mock-status').replaceChildren(labeled('mock-title problem', 'alert', 'Test stopped'), el('p', 'hint', error.message))
+      throw error
+    }
+    if (all) {
+      result.tests.forEach(({result}, i) => { tests[i].report = result })
+      const failure = tests.findIndex(test => !test.report.passed)
+      selectTest(failure >= 0 ? failure : active)
+      message('Suite complete · ' + result.passed_count + ' passed · ' + result.failed_count + ' failed')
+      return
+    }
+    tests[active].report = result
+    suiteControls()
+    message()
+    showReport(result)
+  }
+
+  async function storeSuite() {
+    const mock = JSON.stringify(suiteData())
+    if (tests.length) await api('/mock/load', {...draft, mock})
+    if (!state.id || dirty) await save('draft')
+    const result = await api('/mock/store', {...draft, ...identity(), version, mock, clear:!tests.length})
+    version = result.version
+    edited = false
+    for (const test of tests) test.name = test.name.trim()
+    id('test-name').value = tests[active]?.name ?? ''
+    suiteControls()
+    message(tests.length ? 'Suite saved locally. Published skill files are unchanged.' : 'Suite removed.')
+  }
+
+  async function importTests(contents) {
+    const result = await api('/mock/load', {...draft, mock:contents})
+    if (!result.tests) return replaceCase(result)
+    if ((edited || version) && !confirm('Replace the tests in this window? Choose Save suite to keep the new tests.')) return
+    tests = result.tests
+    edited = true
+    selectTest(0)
+  }
+
+  async function exportTests(all) {
+    const sample = all ? suiteData() : tests[active].original ?? example
+    if (!tests.some(test => test.problem)) {
+      await api('/mock/load', {...draft, mock:JSON.stringify(sample)})
+    }
+    download(sample, all)
+  }
+
+  async function submit(action) {
+    if (locked) return
+    working(true)
+    try {
+      await action()
     } catch (error) {
       message(error.message, true)
     } finally {
-      dialog.inert = false
+      job = ''
+      working(false)
     }
   }
-  function download(sample) {
+  function download(sample, all) {
     let blob = new Blob([JSON.stringify(sample, null, 2) + '\n'], {type:'application/json'})
     if (blob.size > fileLimit) blob = new Blob([JSON.stringify(sample)], {type:'application/json'})
     const link = el('a')
     link.href = URL.createObjectURL(blob)
-    link.download = plan.slug + '.mock.json'
+    link.download = plan.slug + (all ? '.suite.json' : '.mock.json')
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   }
 
-  onClick('mock-run', () => submit('run', JSON.stringify(example)))
-  onClick('mock-save', () => submit('save', JSON.stringify(example)))
+  onClick('mock-run', () => submit(() => runSelection(false)))
+  onClick('suite-run', () => submit(() => runSelection(true)))
+  onClick('suite-store', () => submit(storeSuite))
+  onClick('suite-export', () => submit(() => exportTests(true)))
+  onClick('mock-save', () => submit(() => exportTests(false)))
+  onClick('mock-stop', async () => {
+    if (!job) return
+    id('mock-stop').disabled = true
+    try {
+      await api('/mock/stop', {job})
+    } catch (error) {
+      message(error.message, true)
+    }
+  })
   onClick('mock-reset', () => {
-    if (confirm('Replace the current mocks and expected result with fresh samples?')) showSamples(structuredClone(defaults))
+    if (confirm('Replace the current responses and expected result with fresh samples?')) replaceCase(structuredClone(defaults))
   })
   onClick('mock-load', () => {
     id('mock-file').value = ''
@@ -1516,7 +1837,7 @@ perform(initialize)
     if (!file) return
     try {
       const contents = await readText(file)
-      await submit('load', contents)
+      await submit(() => importTests(contents))
     } catch (error) {
       message(error.message, true)
     }

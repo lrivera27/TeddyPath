@@ -1,6 +1,7 @@
 """Test browser controls against the real editor server with offline, temporary profiles."""
 from html import unescape
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -34,7 +35,7 @@ class MockBoardTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
 
-    def _render(self, scenario: str) -> object:
+    def _render(self, scenario: str, *, saved: bool = False) -> object:
         editor = _MockBoard(self.base, scenario)
         with Window(editor) as window:
             server = Thread(target=window.serve_forever, kwargs={"poll_interval": 0.05})
@@ -44,7 +45,9 @@ class MockBoardTests(unittest.TestCase):
             finally:
                 window.shutdown()
                 server.join()
-        self.assertFalse(editor.library.file.exists())
+        editor.close()
+        self.assertEqual(editor.library.file.exists(), saved, title)
+        self.assertFalse((self.base / "review-an-order").exists())
         self.assertTrue(title.startswith("["), title)
         result: object = json.loads(title)
         return result
@@ -54,7 +57,7 @@ class MockBoardTests(unittest.TestCase):
             str(self.browser), "--headless", "--dump-dom", "--no-first-run", "--disable-extensions",
             "--disable-background-networking", "--disable-component-update", "--no-default-browser-check",
             "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-            "--virtual-time-budget=3200", f"--user-data-dir={self.base / 'browser'}", url,
+            "--virtual-time-budget=30000", f"--user-data-dir={self.base / 'browser'}", url,
         ]
         page = subprocess.run(command, cwd=self.base, capture_output=True, check=True, timeout=25)
         title = re.search(r"<title>(.*?)</title>", page.stdout.decode("utf-8"))
@@ -71,6 +74,58 @@ class MockBoardTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(result, ["Test complete", '{"total":"42"}', "42\n", True, True])
+
+    def test_one_mocked_dependency_feeds_a_real_check_and_real_router(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("hybrid", saved=True)
+
+        # Assert
+        self.assertEqual(result, ["Test complete", ["Real check", "Real script", "Simulated"],
+                                  '{"total":"42"}', True, None])
+
+    def test_declining_the_review_neither_saves_nor_starts_a_test(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("decline")
+
+        # Assert
+        self.assertEqual(result, [True, True, True, "Ready to test", True, False])
+
+    def test_reopened_suite_shows_both_results_and_selects_the_failure(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("suite", saved=True)
+
+        # Assert
+        self.assertEqual(result, [["Accept order", "Missing order"], "1 passed · 1 failed",
+                                  ["Missing order", "Blocked at Read order"], "Test complete", 3])
+
+    def test_a_real_result_can_be_replayed_as_a_mock_without_a_second_approval(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("capture", saved=True)
+
+        # Assert
+        self.assertEqual(result, ["Matches expected result", "review\n", "Simulated", "review" + os.linesep])
+
+    def test_new_duplicate_rename_and_delete_survive_an_editor_reload(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("manage", saved=True)
+
+        # Assert
+        self.assertEqual(result, [["First", "Third"], "42\n", "Sample total\n", "Saved locally"])
 
     def test_a_failed_check_can_be_retried_with_a_second_response(self) -> None:
         # Arrange

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from teddypath.editor import Editor
 from teddypath.editor.window import Window
+from teddypath.runner import MAX_MOCK_BYTES
 
 
 class WindowTests(unittest.TestCase):
@@ -45,6 +46,36 @@ class WindowTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(self.client.getresponse().status, 403)
+
+    def test_large_escaped_suite_fits_alongside_its_board(self) -> None:
+        # Arrange
+        case = {"inputs": {}, "steps": {"1": [{"stdout": "\\" * 500_000}]}}
+        suite = json.dumps({"tests": [{"name": "Paths", "case": case}]})
+        data = json.dumps({"name": "Paths", "steps": [{"script": "print('ok')"}], "mock": suite})
+        sut = self.client
+
+        # Act
+        sut.request("POST", "/mock/load", data, self.auth)
+
+        # Assert
+        response = sut.getresponse()
+        self.assertLess(len(suite), MAX_MOCK_BYTES)
+        self.assertGreater(len(data), MAX_MOCK_BYTES)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(response.read()), json.loads(suite))
+
+    def test_large_test_envelope_does_not_allow_an_oversized_case(self) -> None:
+        # Arrange
+        data = json.dumps({"name": "Example", "steps": ["Review"], "mock": " " * (MAX_MOCK_BYTES + 1)})
+        sut = self.client
+
+        # Act
+        sut.request("POST", "/mock/load", data, self.auth)
+
+        # Assert
+        response = sut.getresponse()
+        self.assertEqual(response.status, 400)
+        self.assertIn(b"1 MiB", response.read())
 
     def test_authorized_session_can_publish_to_selected_folder(self) -> None:
         # Arrange

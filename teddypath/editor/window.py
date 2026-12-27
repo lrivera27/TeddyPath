@@ -18,6 +18,9 @@ ALIVE_SECONDS: Final = 180
 CLOSE_SECONDS: Final = 3
 REQUEST_SECONDS: Final = 10
 MAX_BODY_BYTES: Final = 1_048_576
+# A test request carries a full board plus an independently limited JSON file.
+# Escaping that file in the request envelope can double its size.
+MAX_TEST_BODY_BYTES: Final = 4 * MAX_BODY_BYTES
 
 
 class Page(Protocol):
@@ -81,9 +84,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(response.body)
 
-    def _data(self, query: str) -> dict[str, object]:
+    def _data(self, path: str, query: str) -> dict[str, object]:
         length = int(self.headers.get("Content-Length", "0"))
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > MAX_TEST_BODY_BYTES:
+            raise ValueError("Request too large.")
+        if length > MAX_BODY_BYTES and path not in ("/mock/load", "/mock/store", "/mock/run"):
             raise ValueError("Keep the request below 1 MiB.")
         if not length:
             return dict(parse_qsl(query, keep_blank_values=True))
@@ -107,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             url = urlsplit(self.path)
-            data = self._data(url.query)
+            data = self._data(url.path, url.query)
             with app.lock:
                 result: object = None
                 if url.path not in ("/alive", "/close"):

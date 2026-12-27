@@ -54,8 +54,11 @@ class EditorCommand:
             return
 
         editor = self._editor(args)
-        with Window(editor) as window:
-            window.run(headless)
+        try:
+            with Window(editor) as window:
+                window.run(headless)
+        finally:
+            editor.close()
 
     def _demo(self, headless: bool) -> None:
         from examples.demo.demo import Demo

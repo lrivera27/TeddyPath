@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 from ..contracts import Failure, Result, Success
@@ -6,6 +7,7 @@ from ..skills.definition import Step, fields_for
 from ..skills.discover import discover
 from .shared.location import Location
 from .shared.records import Skill, mode, pending
+from .suites import suite_count
 
 
 PREVIEW_STEPS: Final = 3
@@ -25,6 +27,7 @@ class BrowseRequest:
     location: Location
     skills: list[Skill]
     folder: str | None
+    profile: Path
 
 
 class BrowseLibraryUseCase:
@@ -57,6 +60,7 @@ class BrowseLibraryUseCase:
 
             index = skill["index"]
             items.append(dict(id=skill["id"], name=skill["name"], count=len(skill["steps"]),
+                              test_count=suite_count(request.profile, skill["project"], skill["id"]),
                               kinds=[_step_kind(step) for step in skill["steps"][:PREVIEW_STEPS]],
                               mode=mode(skill), step=None if index is None else index + 1,
                               description=skill["description"], model_invocable=skill["model_invocable"],

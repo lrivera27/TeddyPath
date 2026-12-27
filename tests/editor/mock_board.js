@@ -12,6 +12,75 @@
   const first = selector => id('mock-steps').querySelector(selector)
   const run = () => id('mock-run').onclick()
   const open = () => id('test-offline').onclick()
+  const action = key => id(key).onclick()
+  const suiteRows = () => [...id('suite-list').querySelectorAll('strong')].map(row => row.textContent)
+
+  async function reopenBoard() {
+    const closed = new Promise(resolve => id('mock-dialog').addEventListener('close', resolve, {once:true}))
+    id('mock-dialog').close()
+    await closed
+    openSkill(await send('inspect', identity()), 0)
+    await open()
+  }
+
+  async function mixed() {
+    let prompt = ''
+    window.confirm = text => { prompt = text; return scenario !== 'decline' }
+    id('mock-mode').click()
+    edit(first('select[aria-label="Script result"]'), 'stdout', 'change')
+    if (scenario === 'capture') {
+      edit(first('select[aria-label="Python check"]'), 'pass', 'change')
+      await run()
+      id('mock-status').querySelector('button').click()
+      await run()
+      id('mock-trace').children[2].querySelector('button').click()
+      const output = id('mock-steps').children[1].querySelector('textarea').value
+      window.confirm = () => false
+      await run()
+      const row = id('mock-trace').children[2]
+      return [status(), output, row.querySelector('summary span:last-of-type').textContent,
+              JSON.parse(row.querySelectorAll('pre')[1].textContent)]
+    }
+    if (scenario === 'decline') {
+      await run()
+      return [prompt.includes('step-2.py'), prompt.includes('check-1.py'), !prompt.includes('step-1.py'),
+              status(), dirty, Boolean(state.id)]
+    }
+    if (scenario === 'hybrid') {
+      await run()
+      const rows = [...id('mock-trace').querySelectorAll('details')]
+      return [status(), rows.map(row => row.querySelector('summary span:last-of-type').textContent),
+              rows[1]?.querySelector('pre').textContent, Boolean(state.id), state.installed ?? null]
+    }
+    edit(id('test-name'), 'Accept order')
+    id('suite-duplicate').click()
+    edit(id('test-name'), 'Missing order')
+    edit(first('select[aria-label="Python check"]'), 'fail', 'change')
+    await action('suite-store')
+    if (!state.id || id('mock-note').classList.contains('problem')) throw Error(id('mock-note').textContent)
+    await reopenBoard()
+    await action('suite-run')
+    const summary = id('suite-summary').textContent
+    const rejected = [id('test-name').value, status()]
+    id('suite-list').firstChild.click()
+    return [suiteRows(), summary, rejected, status(), id('mock-trace').childElementCount - 1]
+  }
+
+  async function manageSuite() {
+    window.confirm = () => true
+    edit(id('test-name'), 'First')
+    id('suite-new').click()
+    edit(id('test-name'), 'Second')
+    id('suite-duplicate').click()
+    edit(id('test-name'), 'Third')
+    id('suite-list').children[1].click()
+    id('suite-remove').click()
+    await action('suite-store')
+    await reopenBoard()
+    const firstValue = first('textarea').value
+    id('suite-list').lastChild.click()
+    return [suiteRows(), firstValue, first('textarea').value, id('suite-state').textContent]
+  }
   async function load(text) {
     const file = new File([text], 'example.json')
     await id('mock-file').onchange({target:{files:[file]}})
@@ -32,6 +101,8 @@
     if (!id('mock-dialog').open) throw Error(id('message').textContent)
     edit(id('mock-inputs').querySelector('textarea'), 'A-104')
     edit(first('textarea'), '42\n')
+    if (['hybrid','suite','decline','capture'].includes(scenario)) return mixed()
+    if (scenario === 'manage') return manageSuite()
     if (scenario === 'output') {
       const file = new DataTransfer()
       file.items.add(new File(['Café 🍐\r\n'], 'previous-output.txt'))

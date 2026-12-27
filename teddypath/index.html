@@ -270,18 +270,37 @@
 <dialog id="mock-dialog" aria-labelledby="mock-heading" aria-describedby="mock-intro">
   <header class="row">
     <h2 class="grow" id="mock-heading">Test offline</h2>
+    <span class="muted" id="suite-state"></span>
     <button id="mock-load" class="secondary small" data-icon="import">Open JSON</button>
-    <button id="mock-save" class="secondary small" data-icon="export">Save JSON</button>
+    <button id="mock-save" class="secondary small" data-icon="export" title="Download the current test">Save JSON</button>
     <button class="square" data-icon="close" data-dismiss aria-label="Close offline test"></button>
     <input id="mock-file" type="file" accept=".json,application/json" hidden>
   </header>
-  <p id="mock-intro">Try sample inputs and responses. TeddyPath runs no skill scripts, checks or model calls.</p>
+  <p id="mock-intro">Choose real Python or mock responses for each step. Model answers always use sample data.</p>
   <div class="mock-body">
+    <aside id="suite-panel" aria-label="Test suite">
+      <div class="row split-row">
+        <h3 id="suite-heading">Tests</h3>
+        <button class="link" id="suite-new" data-icon="plus">New test</button>
+      </div>
+      <div id="suite-summary" class="muted" role="status"></div>
+      <div id="suite-list" role="group" aria-labelledby="suite-heading"></div>
+      <button class="link" id="suite-export" data-icon="export">Export suite</button>
+    </aside>
     <section id="mock-setup" aria-label="Mock responses">
       <div class="row split-row">
-        <h3>Sample data</h3>
+        <label for="test-name">Test name</label>
+        <div class="row">
+          <button class="link" id="suite-duplicate">Duplicate</button>
+          <button class="square danger" id="suite-remove" data-icon="trash" title="Remove test" aria-label="Remove test"></button>
+        </div>
+      </div>
+      <input id="test-name" maxlength="80" autocomplete="off" placeholder="e.g. Order with a discount">
+      <div class="row split-row">
+        <button id="mock-mode" class="link" data-icon="python">Use real Python</button>
         <button id="mock-reset" class="link">Reset samples</button>
       </div>
+      <p id="mock-config" class="hint"></p>
       <div id="mock-inputs"></div>
       <div id="mock-steps"></div>
     </section>
@@ -292,8 +311,11 @@
     </section>
   </div>
   <footer class="row">
-    <span id="mock-note" class="hint grow" role="status">Save JSON to reuse these mocks. They stay out of the skill.</span>
+    <span id="mock-note" class="hint grow" role="status">Save the suite locally to keep tests with this skill.</span>
+    <button id="suite-store" class="secondary" data-icon="save">Save suite</button>
+    <button id="suite-run" class="secondary" data-icon="play">Run suite</button>
     <button id="mock-run" class="primary" data-icon="play">Run test</button>
+    <button id="mock-stop" class="secondary danger" hidden>Stop test</button>
   </footer>
 </dialog>
 <dialog id="files-dialog" aria-label="Skill files">

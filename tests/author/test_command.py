@@ -12,6 +12,7 @@ ROOT: Final = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from teddypath.library import Library
+from teddypath.runner import SuiteReport
 
 
 class AuthorTests(unittest.TestCase):
@@ -183,6 +184,28 @@ class AuthorTests(unittest.TestCase):
         self.assertIn("error", rejected)
         self.assertEqual(script.read_text(encoding="utf-8"), "# external edit")
         self.assertEqual(len(Library(self.profile).skills[0]["steps"]), 2)
+
+    def test_order_suite_exercises_both_real_files_without_any_order_files(self) -> None:
+        # Arrange
+        example = ROOT / "examples" / "orders"
+        self.sut("configure", str(self.folder))
+        self.sut("create", "Order totals", "--draft", "--script", str(example / "read_prices.py"),
+                 "--input", "order_file", "--output", "prices")
+        self.sut("append", "Order totals", "--script", str(example / "total.py"),
+                 "--verify", str(example / "check_total.py"), "--input", "prices", "--output", "total")
+        sut = self.folder / "order-totals" / "scripts" / "run.py"
+        command = [sys.executable, "-I", "-S", "-B", str(sut), "mock",
+                   "--allow-real", str(example / "orders.suite.json")]
+
+        # Act
+        result = subprocess.run(command, capture_output=True, env=self._env, cwd=self.base, timeout=15)
+
+        # Assert
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report: SuiteReport = json.loads(result.stdout)
+        self.assertEqual(report["passed_count"], 4)
+        self.assertEqual(report["failed_count"], 0)
+        self.assertFalse((self.profile / "runs").exists())
 
     def test_worktree_example_replays_offline_without_git_or_a_repository(self) -> None:
         # Arrange

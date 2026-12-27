@@ -71,7 +71,7 @@ class AuthorCommand:
             return loaded
 
         if args.command == "list":
-            request = BrowseRequest(folder, loaded.value.skills, None)
+            request = BrowseRequest(folder, loaded.value.skills, None, self.directory)
 
             # Show editable drafts and recognized standalone copies
             return self.browse_library.Execute(request)

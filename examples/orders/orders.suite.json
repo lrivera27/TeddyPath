@@ -1,0 +1,36 @@
+{
+  "tests": [
+    {
+      "name": "Two items",
+      "case": {
+        "inputs": {"order_file": "sample.json"},
+        "steps": {"1": [{"stdout": "[120, 75]\n"}], "2": [{"script": "real", "check": "real"}]},
+        "expect": {"path": ["1", "2"], "stdout": "195", "blocked": null}
+      }
+    },
+    {
+      "name": "Empty order",
+      "case": {
+        "inputs": {"order_file": "empty.json"},
+        "steps": {"1": [{"stdout": "[]"}], "2": [{"script": "real", "check": "real"}]},
+        "expect": {"path": ["1", "2"], "stdout": "0", "blocked": null}
+      }
+    },
+    {
+      "name": "Reject a negative total",
+      "case": {
+        "inputs": {"order_file": "negative.json"},
+        "steps": {"1": [{"stdout": "[50, -100]"}], "2": [{"script": "real", "check": "real"}]},
+        "expect": {"path": ["1", "2"], "stdout": null, "blocked": "check"}
+      }
+    },
+    {
+      "name": "Invalid price",
+      "case": {
+        "inputs": {"order_file": "invalid.json"},
+        "steps": {"1": [{"stdout": "[true]"}], "2": [{"script": "real", "check": "real"}]},
+        "expect": {"path": ["1", "2"], "stdout": null, "blocked": "script"}
+      }
+    }
+  ]
+}

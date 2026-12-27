@@ -465,8 +465,9 @@ pre.version-text { background:var(--soft); padding:10px; border-radius:6px; font
 @media(max-width:425px) { #editor-actions #save { font-size:0; gap:0 } #editor-actions #save .icon { display:block } }
 
 /* Offline test editor */
-#test-offline { padding:0 9px; color:var(--deep) }
-#mock-dialog { width:min(1030px,95vw); height:min(770px,92dvh); padding:0; overflow:hidden }
+#test-offline { position:relative; padding:0 9px; color:var(--deep) }
+#test-offline.edited::after { content:""; position:absolute; right:1px; top:3px; width:7px; height:7px; background:var(--warning); border-radius:50% }
+#mock-dialog { width:min(1280px,96vw); height:min(815px,94dvh); padding:0; overflow:hidden }
 #mock-dialog[open] { display:flex; flex-direction:column }
 #mock-dialog header { margin:0; padding:16px 22px 0 }
 #mock-intro { margin:6px 22px 16px; font-size:13px }
@@ -475,10 +476,27 @@ pre.version-text { background:var(--soft); padding:10px; border-radius:6px; font
 #mock-dialog .problem { color:var(--error) }
 #mock-dialog .pass { color:var(--green) }
 .mock-body {
-  display:grid; grid-template-columns:1fr 1fr; flex:1; min-height:0; border-top:1px solid var(--line);
+  display:grid; grid-template-columns:220px minmax(0,1fr) minmax(0,1fr); flex:1; min-height:0; border-top:1px solid var(--line);
 }
+#suite-panel { display:flex; flex-direction:column; padding:13px 12px 10px; border-right:1px solid var(--line); min-height:0; background:var(--canvas) }
+#suite-heading { white-space:nowrap }
+#suite-summary { margin:5px 0 12px; font-size:12px }
+#suite-list { flex:1; overflow:auto; min-height:0; padding:2px }
+.test-row { width:100%; height:auto; padding:12px 10px; gap:9px; margin-bottom:7px; display:flex; flex-direction:column;
+  align-items:stretch; white-space:normal; text-align:left; line-height:1.35; border-radius:10px;
+  border:1px solid var(--line); background:var(--surface) }
+.test-row strong { font-size:13px; font-weight:630; overflow-wrap:anywhere }
+.test-row .row,.test-row .muted { font-size:12px; font-weight:520; gap:3px }
+.test-row[aria-pressed=true] { border-color:var(--accent); background:var(--lilac) }
+.test-row[aria-pressed=true] strong { color:var(--deep) }
+#suite-export { margin-top:9px; align-self:flex-start }
+#mock-dialog .real { color:var(--warning) }
+.real-tag { border-radius:6px; padding:3px 6px; line-height:1.3; white-space:nowrap; font-size:11px; background:var(--warm); color:var(--warning); font-weight:600 }
+#mock-dialog label[for=test-name] { margin:0 }
+#test-name { margin:4px 0 8px }
+#mock-config { font-size:12px }
 #mock-setup,#mock-results { overflow:auto; padding:16px 22px 24px; overflow-wrap:anywhere }
-#mock-results { border-left:1px solid var(--line); background:var(--canvas); outline:none }
+#mock-results { grid-column:-2; border-left:1px solid var(--line); background:var(--canvas); outline:none }
 #mock-results:focus-visible { box-shadow:inset 0 0 0 2px var(--accent) }
 #mock-dialog h3 { font-size:15px; letter-spacing:-.15px }
 #mock-inputs:not(:empty),#mock-status,#mock-expectation:not(:empty) {
@@ -520,6 +538,7 @@ pre.version-text { background:var(--soft); padding:10px; border-radius:6px; font
   overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere;
 }
 #mock-status button,.mock-event button { margin-top:9px }
+.mock-event button + button { margin-left:14px }
 #mock-trace h3 { margin:20px 0 7px }
 @media(max-width:1230px) {
   #history span { display:none }
@@ -528,6 +547,14 @@ pre.version-text { background:var(--soft); padding:10px; border-radius:6px; font
 @media(max-width:970px) {
   #test-offline span { display:none }
   #test-offline { padding:0 7px }
+  .mock-body { grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:auto minmax(0,1fr) }
+  #suite-panel { grid-column:1/-1; display:grid; grid-template-columns:1fr auto auto; gap:3px 18px; border-bottom:1px solid var(--line); padding:6px 12px }
+  #suite-panel > .split-row { justify-content:flex-start; gap:14px }
+  #suite-summary,#suite-export { margin:0; align-self:center }
+  #suite-list { display:flex; grid-row:2; grid-column:1/-1; gap:8px }
+  .test-row { width:174px; padding:7px 10px; gap:3px; margin:0 }
+  .test-row strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  #mock-setup,#mock-results { padding:12px 14px 18px }
 }
 @media(max-width:710px) {
   #mock-dialog header,#mock-dialog footer { padding:9px 12px; gap:6px }
@@ -535,12 +562,22 @@ pre.version-text { background:var(--soft); padding:10px; border-radius:6px; font
   #mock-dialog header button.small .icon { display:none }
   #mock-intro { margin:0 12px 9px; font-size:12px }
   #mock-heading { font-size:16px }
-  .mock-body { grid-template-columns:100%; grid-template-rows:54% 46% }
-  #mock-results { border-left:none; border-top:1px solid var(--line) }
+  .mock-body { grid-template-columns:100%; grid-template-rows:auto minmax(0,1.1fr) minmax(0,1fr) }
+  #mock-results { grid-row:3; border-left:none; border-top:1px solid var(--line) }
   #mock-setup,#mock-results { padding:10px 12px 18px }
+  #mock-dialog footer { flex-wrap:wrap }
+  #mock-dialog footer button { padding:0 9px; height:33px; font-size:12px }
+  #mock-dialog footer button .icon,#suite-state { display:none }
   #mock-dialog footer .hint { font-size:11px; margin:0 }
 }
 @media(max-width:530px) {
+  #mock-dialog footer .hint { flex-basis:100% }
+  #mock-intro { display:none }
+  #suite-summary { font-size:11px }
+  #suite-panel { gap:3px 8px }
+  #suite-panel > .split-row { gap:7px }
+  #suite-export .icon,#suite-new .icon { display:none }
+  #mock-dialog #suite-panel .link { font-size:12px }
   body[data-page=editor] #breadcrumbs { display:none }
   #test-offline { padding:0 4px }
   #history { padding:0 4px }

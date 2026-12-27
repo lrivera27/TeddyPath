@@ -92,36 +92,74 @@ to 1–86,400 seconds. The JSON field is `timeout_seconds`.
 
 ## Test a workflow offline with mocks
 
-Open a board and choose **Test offline**. You can test unsaved changes
-and scripts that are still briefs. TeddyPath generates editable samples
-from the workflow's inputs, outputs, routes and checks. It never runs
-your scripts, checks, shared modules or a model during a mock test.
+Open a board and choose **Test offline**. A new test starts with editable
+samples for every input, script, check and model answer. This works on
+unsaved boards and unimplemented briefs. Nothing in the skill runs by default.
 
-1. Replace the sample inputs. Expand a card to read its code or instruction.
-   Enter the exact text a script would print, including any final newline,
-   or choose **Load text** to reuse previously saved UTF-8 output. Supply
-   answers on model steps. A routing card can fill in a known result.
-2. Choose **Run test**. Expand a visit in **Step trace** to see the arguments
-   in order, what a check received on stdin, and where the run stopped.
-3. Try **Fail script** or set a Python check to **Fail**. Choose **Add response**
-   to retry that step with another value. A failed attempt never publishes
-   its output. Each retry, loop pass or return visit takes the next response.
-   The last response repeats on later visits. A failure with no further
-   response leaves the step blocked.
-4. Choose **Use as expected result** to check the path, arguments, check
-   inputs, previous results, failure stage and exact final stdout on replay.
-   An expected block can pass a test. Change a response and run again to
-   see the first difference in the calls.
-5. Choose **Save JSON** before leaving the board. **Open JSON** reuses the
-   file in the editor. Save a separate file for each scenario. Samples are
-   plaintext, so use fictional data and keep files outside the skill.
+1. Name the test and replace the sample inputs. Choose **Use real Python**
+   to run the available scripts and checks. On any card, switch a dependency
+   such as an online lookup to **Mock output** or **Fail script**. Type the
+   exact output, use **Load text** for a UTF-8 file, or fill a result route.
+2. Choose each check independently. For example, use **Run real check**
+   to validate a mocked response or a model answer. Model steps always
+   use sample answers. **Mock all** turns real execution off for this test.
+3. Choose **Run test**. Review the selected Python files before confirming.
+   The editor saves any unsaved board as a local draft before running real
+   code. It never publishes a skill to run a test.
+4. Open a visit in **Step trace** to inspect its inputs, output and check.
+   **Use results as mocks** captures a real script's outputs and failures
+   across its visits, leaving the check selection intact.
+5. Choose **Use as expected result** to compare the path, arguments, previous
+   results, verifier stdin, real intermediate outputs, failure stage and exact
+   final stdout on later runs. An expected block counts as a passing test.
 
-This tests the workflow's wiring. Test the Python implementation separately
-with trusted local fixtures. The editor validates the same plan as Save.
-Mock runs ignore saved paths and leave drafts, installed files, checkpoints
-and run history alone. Normal `start` and `next` always use the real skill.
+**Add response** supplies a different response for a retry, loop pass or
+return visit. The final response repeats on later visits. A failed attempt
+never publishes its output. Another response retries the same step. With
+no further response the step stays blocked.
 
-### Replay a mock from a copied skill
+### Keep a suite for each skill
+
+Use **New test** or **Duplicate** to add cases. Choose **Save suite** (or
+**Save draft & suite**) to keep them in the local TeddyPath profile. **My
+skills** shows the saved count. **Run suite** runs the cases in order,
+shows the totals and opens the first failure. Select any test to see its
+trace. Results stay in the window. **Stop test** cancels active Python.
+
+**Save JSON** downloads the current case. **Export suite** downloads all
+cases. **Open JSON** reads either format without executing it. The data
+is plaintext and can contain real outputs. Review it before sharing.
+Keep it outside the published skill. Tests ignore saved input paths and
+never create live checkpoints or history. Normal `start` and `next` always
+use the real skill.
+
+**Only run trusted Python.** Each real test has a fresh temporary copy
+of its selected scripts and shared modules, a private working folder and
+`TEDDYPATH_STATE_DIR`. Relative file paths start in that working folder.
+For local input files, use absolute paths to disposable fixtures. State
+persists across retries within a test. Python runs with a limited environment
+and a 30-second timeout per process unless the step sets another timeout.
+The test launcher blocks ordinary Python socket calls and child-process
+launches. It cannot sandbox arbitrary code. Real scripts can still read
+or change local files, and cancellation cannot undo those changes.
+
+### Try four tests with a real calculation
+
+From the checkout with a skills folder configured, create an example that
+reads a list of prices, totals them and verifies the result.
+
+```powershell
+python -m teddypath create "Order totals" --draft --script examples/orders/read_prices.py --input order_file --output prices
+python -m teddypath append "Order totals" --script examples/orders/total.py --verify examples/orders/check_total.py --input prices --output total
+```
+
+Open **Order totals → Test offline → Open JSON** and select
+[`examples/orders/orders.suite.json`](examples/orders/orders.suite.json).
+Choose **Run suite**. The tests mock the file read, run the real calculation
+and check, and cover two items, an empty order, a rejected negative total
+and an invalid price. All four should pass without any order files.
+
+### Replay a case or suite from a copied skill
 
 From a saved skill folder, use Python 3.11+ to create a starter file.
 Skip the first command if you already saved a case in the editor.
@@ -130,6 +168,15 @@ Re-save older skills in TeddyPath to get the updated runner.
 ```powershell
 python -I -S -B -X utf8 scripts/run.py mock --template ../example.mock.json
 python -I -S -B -X utf8 scripts/run.py mock ../example.mock.json
+```
+
+To run the order suite, save a copy of `orders.suite.json` beside the
+skill folder. Review the files first. Real operations require explicit
+`--allow-real` on every invocation. Use `--test` to select one name.
+
+```powershell
+python -I -S -B -X utf8 scripts/run.py mock ../orders.suite.json --allow-real
+python -I -S -B -X utf8 scripts/run.py mock ../orders.suite.json --allow-real --test "Two items"
 ```
 
 `--template` refuses to overwrite an existing file. Omit the filename to
@@ -145,8 +192,13 @@ the instruction. No Git commands run and no worktree is created.
 
 - Use `{"stdout":"ready\n","check":true}` for a checked script, or
   `{"error":"Busy"}` for a script failure. A script failure skips its check.
+- Use `{"script":"real","check":"real"}` to run both files, or
+  `{"stdout":"ready","check":"real"}` to run just the verifier.
 - Use `{"answer":"go"}` for a model reply and `{"answer":""}` for a simple
-  acknowledgement. Include a boolean `check` only for steps with a verifier.
+  acknowledgement. Supply `check` only for a configured verifier.
+- A suite holds a `tests` array of objects with unique `name` and `case`
+  fields. Its report includes `passed_count`, `failed_count` and one result
+  per test. A failed test leaves the rest of the suite runnable.
 - The JSON report contains `passed`, `actual` and the visited `trace`. Copy
   `actual` to the case's optional `expect` field to require that result.
   Omit `expect.calls` to compare just the path, final stdout and failure

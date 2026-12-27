@@ -5,11 +5,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..library import Library
+from ..library.suites import SaveSuiteUseCase
 from ..library.view import summary
-from ..runner import Failure, MockRequest, ReadPlanUseCase, RunMockUseCase, mock_template, read_mock
+from ..runner import ReadPlanUseCase, RunMockUseCase
 from ..shared.files import write_json
 from ..skills.definition import Problem, definition
 from .folders import choose_folder
+from .offline import OfflineSession
 
 if TYPE_CHECKING:
     from ..updates import UpdateSession
@@ -20,8 +22,10 @@ class Editor:
         self.library = Library(directory)
         self._appearance = directory / "appearance.json"
         self._updates = updates
-        self._read_plan = ReadPlanUseCase()
-        self._run_mock = RunMockUseCase()
+        self._offline = OfflineSession(self.library, ReadPlanUseCase(), RunMockUseCase(), SaveSuiteUseCase())
+
+    def close(self) -> None:
+        self._offline.close()
 
     def html(self) -> bytes:
         resources = files("teddypath")
@@ -54,8 +58,8 @@ class Editor:
             return {"path": choose_folder(data.get("export") is True)}
         if path == "/plan":
             return self._plan(data)
-        if path in ("/mock/template", "/mock/load", "/mock/run"):
-            return self._mock(path, data)
+        if path.startswith("/mock/"):
+            return self._offline.request(path, data)
         if path.startswith("/skill/"):
             return self.library.change(path.removeprefix("/skill/"), data)
 
@@ -96,28 +100,3 @@ class Editor:
             return {"error": str(error), "field": error.field, "step": error.step}
 
         return summary(plan)
-
-    def _mock(self, path: str, data: dict[str, object]) -> object:
-        # Test the current board with exactly the TOML that saving would publish.
-        bundle = self.library.plan(definition(data))
-        # Read the schedule in memory, including all fixed passes and route targets.
-        planned = self._read_plan.Execute(bundle.files["skill.toml"])
-        if isinstance(planned, Failure):
-            raise ValueError(planned.reason)
-
-        if path == "/mock/template":
-            return mock_template(planned.value)
-
-        raw = data.get("mock")
-        if not isinstance(raw, str):
-            raise ValueError("Supply a mock JSON file.")
-        case = read_mock(planned.value, raw.encode("utf-8"))
-        if path == "/mock/load":
-            return case
-
-        request = MockRequest(planned.value, case)
-        # Replay the same mock case as a copied runner without creating a live run.
-        result = self._run_mock.Execute(request)
-        if isinstance(result, Failure):
-            raise ValueError(result.reason)
-        return result.value
