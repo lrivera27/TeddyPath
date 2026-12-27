@@ -5,6 +5,23 @@ const GRID = 22
 const SNAP_RADIUS_PX = 10
 const clamp = (value, min, max) => Math.max(min, Math.min(value, max))
 
+function destinationsFor(steps) {
+  const ids = new Map()
+  steps.forEach(({stepId}, i) => {
+    if (stepId && stepId !== 'END' && !ids.has(stepId)) ids.set(stepId, i)
+  })
+  return steps.map((step, i) => {
+    const names = step.routes.length ? step.routes.map(pair => pair[1]) : [step.next_step]
+    const targets = names.map(name => name ? ids.get(name) : i + 1)
+    return [...new Set(targets)].filter(target => steps[target] && target !== i)
+  })
+}
+
+function isSequence(targets) {
+  return targets.every((next, i) => i === targets.length - 1 ? !next.length :
+    next.length === 1 && next[0] === i + 1)
+}
+
 function arrangement(count, pitch) {
   const columns = count <= 3 ? count : count === 4 ? 2 : Math.ceil(Math.sqrt(count * 1.25))
   return Array.from({length: count}, (_, i) => {
@@ -12,6 +29,41 @@ function arrangement(count, pitch) {
     const col = row % 2 ? columns - 1 - i % columns : i % columns
     return {x: col * pitch.x, y: row * pitch.y}
   })
+}
+
+function branchArrangement(targets, pitch) {
+  // Keep route order within each column. A retry points to an ancestor and
+  // must not push that ancestor into a later column.
+  const visited = new Set(), active = new Set(), finished = []
+  const forward = targets.map(() => [])
+  function visit(i) {
+    if (visited.has(i)) return
+    visited.add(i)
+    active.add(i)
+    for (const target of targets[i]) {
+      if (active.has(target)) continue
+      forward[i].push(target)
+      visit(target)
+    }
+    active.delete(i)
+    finished.push(i)
+  }
+  targets.forEach((_, i) => visit(i))
+
+  // A join belongs one column beyond its longest incoming path.
+  const depth = targets.map(() => 0)
+  for (const i of finished.reverse()) {
+    for (const target of forward[i]) depth[target] = Math.max(depth[target], depth[i] + 1)
+  }
+  const columns = []
+  for (const i of visited) (columns[depth[i]] ??= []).push(i)
+  const height = Math.max(...columns.map(column => column.length))
+  const points = []
+  columns.forEach((column, x) => {
+    const offset = (height - column.length) / 2
+    column.forEach((i, row) => { points[i] = {x:x * pitch.x, y:(offset + row) * pitch.y} })
+  })
+  return points
 }
 
 // Compare only immediate neighbors in the same row or column. Card order is irrelevant.
@@ -84,27 +136,45 @@ function detour(a, b, start, end, curved) {
   return points.slice(1).map((p,i) => ' Q' + [points[i],midpoint(points[i],p)]).join('') + ' Q' + end + ' '
 }
 
-function flowLink(from, to, style, active) {
+// Long jumps and retries use the space outside the occupied rows. Keep
+// corners tight so the curves stay in the gaps between columns.
+function outsidePath(x, y, u, v, span, straight) {
+  // Separate retries above the flow from forward shortcuts below it.
+  const row = u < x ? Math.min(...span.map(p => p.y)) - 28 :
+    Math.max(...span.map(p => p.y)) + CARD.height + 28
+  const exit = x + 28, entry = u - 22
+  const corners = [[exit,y],[exit,row],[entry,row],[entry,v]]
+  if (straight) return ' L' + [...corners,[u,v]]
+  const route = [[x,y], ...corners, [u,v]]
+  const toward = (p,q) => p.map((n,i) => n + 12 * Math.sign(q[i]-n))
+  return corners.map((p,i) => ' L' + toward(p,route[i]) + ' Q' + [p,toward(p,route[i+2])]).join('') + ' L' + [u,v]
+}
+
+function flowLink(from, to, style, active, columns) {
   const group = svg('g', {class: active ? 'active' : ''})
   if (style === 'hidden') return group
   const a = from.point, b = to.point
   const dx = b.x - a.x, dy = b.y - a.y
   const horizontal = Math.abs(dx / CARD.width) >= Math.abs(dy / CARD.height)
-  const auto = horizontal ? [Math.sign(dx) || 1,0] : [0,Math.sign(dy)]
+  const layered = columns && dx !== 0 && !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
+  const auto = layered ? sides.right : horizontal ? [Math.sign(dx) || 1,0] : [0,Math.sign(dy)]
   const [sx,sy] = sides[from.connectors.outgoing] || auto
   const [tx,ty] = sides[to.connectors.incoming] || auto.map(v => -v)
   const x = a.x + (1 + sx) * CARD.width / 2
   const y = a.y + (1 + sy) * CARD.height / 2
   const u = b.x + (1 + tx) * CARD.width / 2 + 6 * tx
   const v = b.y + (1 + ty) * CARD.height / 2 + 6 * ty
-  const bend = clamp(Math.hypot(u-x,v-y) * .52, 24, 160)
+  const bend = layered ? (u-x)/2 : clamp(Math.hypot(u-x,v-y) * .52, 24, 160)
   const start = 'M' + [x,y]
   let path = start + ' C' + [x+sx*bend,y+sy*bend,u+tx*bend,v+ty*bend,u,v]
   let ax = tx, ay = ty
   const straight = style === 'straight'
   if (straight) group.classList.add('straight')
   const blocked = (u-x)*sx + (v-y)*sy <= 0 || (x-u)*tx + (y-v)*ty <= 0
-  if (blocked) {
+  if (layered && (dx < 0 || columns.some(p => p.x > a.x && p.x < b.x))) {
+    const span = columns.filter(p => p.x >= Math.min(a.x,b.x) && p.x <= Math.max(a.x,b.x))
+    path = start + outsidePath(x,y,u,v,span,straight)
+  } else if (blocked) {
     const route = detour(a,b,[x+sx*24,y+sy*24],[u+tx*18,v+ty*18],!straight)
     path = start + route + (straight ? ' L' : '') + [u,v]
   } else if (straight) {
@@ -239,8 +309,9 @@ class Board {
 
   arrange() {
     const pitch = this.point(CARD.width + GAP.x, CARD.height + GAP.y)
-    const points = arrangement(this.steps.length, pitch)
-    this.steps.forEach((step, i) => { step.point = points[i] })
+    const targets = destinationsFor(this.steps)
+    const points = isSequence(targets) ? arrangement(this.steps.length, pitch) : branchArrangement(targets, pitch)
+    this.steps.forEach((step, i) => { step.point = this.point(points[i].x, points[i].y) })
     this.custom = false
   }
 
@@ -289,19 +360,17 @@ class Board {
     button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
 
-  link(i, target) {
+  link(i, target, columns) {
     const style = this.steps[i].connectors.line || this.style
-    return flowLink(this.steps[i], this.steps[target], style, i === this.selected || target === this.selected)
+    return flowLink(this.steps[i], this.steps[target], style, i === this.selected || target === this.selected, columns)
   }
 
   lines() {
     const links = []
-    this.steps.forEach((step, i) => {
-      const names = step.routes?.length ? step.routes.map(pair => pair[1]) : [step.next_step]
-      for (const name of new Set(names)) {
-        const target = name ? this.steps.findIndex(s => s.stepId === name) : i+1
-        if (this.steps[target] && target !== i) links.push(this.link(i, target))
-      }
+    const targets = destinationsFor(this.steps)
+    const columns = !this.custom && !isSequence(targets) ? this.steps.map(step => step.point) : null
+    targets.forEach((next, i) => {
+      for (const target of next) links.push(this.link(i, target, columns))
     })
     id('flow').replaceChildren(...links)
   }

@@ -46,6 +46,52 @@ window.addEventListener('load', () => {
 """
 
 
+ARRANGE_FIXTURE: Final = b"""
+<script>
+window.fetch = async path => ({ok:true, json:async () => path === '/location' ?
+  {saved:'folder:local'} : {root:'local', items:[], external:[], state:'offline'}})
+window.addEventListener('error', e => { document.title = e.message })
+window.addEventListener('load', () => {
+  const steps = [
+    {id:'ask', script:'print(1)', routes:{yes:'left', no:'right', skip:'done', stop:'END'}},
+    {id:'right', instruction:'Second path', next_step:'done'},
+    {id:'done', instruction:'Finish', next_step:'END'},
+    {id:'left', script:'print(2)', routes:{ok:'done', retry:'ask'}}
+  ]
+  openSkill({mode:'edit', name:'Arrange', description:'', snap:true, steps,
+             layout:steps.map(() => ({x:0,y:0}))}, 1)
+  const before = JSON.stringify(definition())
+  id('arrange').click()
+  const [ask, right, done, left] = layoutData().layout
+  if (location.search === '?links' || location.search === '?straight') {
+    if (location.search === '?straight') {
+      id('lines').value = 'straight'
+      id('lines').dispatchEvent(new Event('change'))
+    }
+    const paths = Array.from(id('flow').children, group => group.querySelector('path'))
+    const clear = path => {
+      for (let i = 1; i < path.getTotalLength(); i += 3) {
+        const p = path.getPointAtLength(i)
+        if (layoutData().layout.some(card => p.x > card.x && p.x < card.x + CARD.width &&
+            p.y > card.y && p.y < card.y + CARD.height)) return false
+      }
+      return true
+    }
+    const skip = paths[2].getBBox(), retry = paths[5].getBBox()
+    document.title = [paths.length, paths.every(clear), skip.y + skip.height > right.y + CARD.height,
+                      retry.y < left.y].join('|')
+    return
+  }
+  const first = JSON.stringify(layoutData())
+  id('arrange').click()
+  document.title = [ask.x < left.x, left.x === right.x, left.y + CARD.height < right.y,
+                    right.x < done.x, ask.y === done.y, before === JSON.stringify(definition()),
+                    first === JSON.stringify(layoutData()), selected].join('|')
+})
+</script>
+"""
+
+
 LIBRARY_FIXTURE: Final = b"""
 <script>
 let copies = []
@@ -143,6 +189,36 @@ class RoutingBoardTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(title, "go|finish|1|x: int = 1|15")
+
+    def test_arrange_stacks_branches_in_route_order_before_the_join(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut)
+
+        # Assert
+        self.assertEqual(title, "true|true|true|true|true|true|true|1")
+
+    def test_arrange_keeps_skip_and_retry_lines_outside_cards(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?links")
+
+        # Assert
+        self.assertEqual(title, "6|true|true|true")
+
+    def test_straight_lines_separate_retries_from_forward_shortcuts(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?straight")
+
+        # Assert
+        self.assertEqual(title, "6|true|true|true")
 
     def test_library_discovers_new_copies_and_preserves_search(self) -> None:
         # Arrange
