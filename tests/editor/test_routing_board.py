@@ -30,6 +30,14 @@ window.addEventListener('load', () => {
   target.dispatchEvent(new Event('change'))
   const saved = definition()
   openSkill({...saved, mode:'edit'}, 0)
+  if (location.search === '?shape') {
+    const [branch, finish] = id('cards').children
+    const shape = card => getComputedStyle(card).clipPath.startsWith('polygon(')
+    const before = [shape(branch), shape(finish)]
+    id('routes').querySelector('button').click()
+    document.title = [...before, shape(branch)].join('|')
+    return
+  }
   document.title = [id('routes').querySelector('input').value, id('routes').querySelector('select').value,
                     id('flow').children.length, id('modules').querySelector('textarea').value,
                     id('timeout_seconds').value].join('|')
@@ -80,6 +88,27 @@ window.fetch = async path => ({ok:true, json:async () => {
 window.addEventListener('error', e => { document.title = e.message })
 window.addEventListener('load', () => {
   openSkill(initial, 0)
+  if (location.search === '?fit') {
+    board.fit()
+    const view = id('world').style.transform
+    const position = id('cards').firstChild.style.transform
+    setTimeout(() => {
+      const [added, original] = id('cards').children
+      document.title = [id('instruction').value, view === id('world').style.transform,
+                        position === original.style.transform, position !== added.style.transform].join('|')
+    }, 1600)
+    return
+  }
+  if (location.search === '?inspector') {
+    id('runtime-settings').open = true
+    const field = id('instruction')
+    field.focus()
+    field.setSelectionRange(1, 4)
+    setTimeout(() => {
+      document.title = [field.value, id('runtime-settings').open, field.selectionStart, field.selectionEnd].join('|')
+    }, 1600)
+    return
+  }
   board.scale(1.25)
   if (location.search === '?dirty') {
     id('instruction').value = 'Local'
@@ -125,6 +154,26 @@ class RoutingBoardTests(unittest.TestCase):
         # Assert
         self.assertEqual(title, "true|review|1|review")
 
+    def test_only_steps_with_result_routes_have_a_decision_shape(self) -> None:
+        # Arrange
+        browser, sut = self._page(FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?shape")
+
+        # Assert
+        self.assertEqual(title, "true|false|false")
+
+    def test_external_insertion_keeps_the_fitted_view_and_existing_card_in_place(self) -> None:
+        # Arrange
+        browser, sut = self._page(REFRESH_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?fit")
+
+        # Assert
+        self.assertEqual(title, "Updated|true|true|true")
+
     def test_open_editor_follows_the_selected_step_after_a_remote_reorder(self) -> None:
         # Arrange
         browser, sut = self._page(REFRESH_FIXTURE)
@@ -134,6 +183,16 @@ class RoutingBoardTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(title, "Updated|1|1.25|true")
+
+    def test_external_edit_preserves_expanded_settings_and_text_selection(self) -> None:
+        # Arrange
+        browser, sut = self._page(REFRESH_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?inspector")
+
+        # Assert
+        self.assertEqual(title, "Updated|true|1|4")
 
     def test_unsaved_edits_survive_an_external_save_with_a_warning(self) -> None:
         # Arrange

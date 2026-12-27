@@ -278,11 +278,13 @@ class Board {
   renderCard(i, button = id('cards').children[i]) {
     const step = this.steps[i]
     button.className = 'card ' + step.kind
+    button.classList.toggle('decision', step.routes.length > 0)
     button.classList.toggle('blank', !(step.kind === 'script' ? step.describe ? step.brief : step.script : step.text).trim())
     button.classList.toggle('selected', this.selected === i)
     button.classList.toggle('invalid', this.invalid === i)
     button.setAttribute('aria-pressed', this.selected === i)
-    button.setAttribute('aria-label', 'Step ' + (i + 1) + ', ' + kinds[step.kind].label + ', ' + stepName(step, i))
+    const routing = step.routes.length ? ', branches by result' : ''
+    button.setAttribute('aria-label', 'Step ' + (i + 1) + ', ' + kinds[step.kind].label + routing + ', ' + stepName(step, i))
     button.style.transform = 'translate(' + step.point.x + 'px,' + step.point.y + 'px)'
     button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
@@ -323,6 +325,7 @@ class Board {
   resize() {
     const {clientWidth: w, clientHeight: h} = this.viewport
     if (!w || !h || !this.steps.length) return
+    if (w === this.width && h === this.height) return
     if (this.fitted || !this.width) return this.fit()
     this.x += (w - this.width) / 2
     this.y += (h - this.height) / 2

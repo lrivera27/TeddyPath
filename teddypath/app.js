@@ -1059,23 +1059,63 @@ const REFRESH_MS = 1000
 let refreshing = false
 let conflictingRevision = null
 
+function sameCard(old, step) {
+  if (old.stepId || step.stepId) return old.stepId === step.stepId
+  if (old.kind !== step.kind) return false
+  if (old.kind !== 'script') return old.text === step.text
+  return old.describe === step.describe && (old.describe ? old.brief === step.brief : old.script === step.script)
+}
+
+function previousCards(steps) {
+  const remaining = new Set(state.steps)
+  const matches = steps.map(raw => {
+    const step = editable(raw)
+    const match = state.steps.find(old => remaining.has(old) && sameCard(old, step))
+    remaining.delete(match)
+    return match
+  })
+  // An edited instruction without an ID can still occupy its original slot.
+  return matches.map((match, i) => match || (!steps[i].id && remaining.has(state.steps[i]) &&
+    !state.steps[i].stepId ? state.steps[i] : null))
+}
+
+function retainedLayout(cards) {
+  const retained = cards.filter(Boolean)
+  if (!retained.length) return null
+  let right = Math.max(...retained.map(card => card.point.x))
+  const y = retained.at(-1).point.y
+  return cards.map(card => {
+    if (card) return {...card.point, ...card.connectors}
+    right += CARD.width + GAP.x
+    return board.point(right, y)
+  })
+}
+
 function refreshBoard(data) {
   if (state.mode !== 'edit' || data.mode !== 'edit') return openSkill(data)
-  const stepId = current()?.stepId
-  const index = stepId ? data.steps.findIndex(step => step.id === stepId) :
-    selected < data.steps.length ? selected : -1
+  const cards = previousCards(data.steps)
+  const index = selected < 0 ? -1 : cards.indexOf(current())
+  const layout = data.layout ?? retainedLayout(cards)
   const collapsed = id('inspector').hidden
   const inspector = document.querySelector('.inspector-body')
   const scroll = inspector.scrollTop
+  const sections = Array.from(inspector.querySelectorAll('details'), section => [section, section.open])
+  const field = inspector.querySelector('textarea:focus, input:focus')
+  const range = field?.selectionStart == null ? null :
+    [field.selectionStart, field.selectionEnd, field.selectionDirection]
+  const fieldScroll = field && [field.scrollLeft, field.scrollTop]
   const {x, y, zoom, fitted, pan} = board
-  openSkill(data, index)
+  openSkill({...data, layout}, index)
   if (collapsed) id('collapse').click()
+  for (const [section, open] of sections) section.open = open
+  if (range && field.isConnected) {
+    field.setSelectionRange(...range)
+    field.scrollTo(...fieldScroll)
+  }
   inspector.scrollTop = scroll
   board.tool(pan)
-  if (!fitted) {
-    Object.assign(board, {x, y, zoom, fitted})
-    board.transform()
-  }
+  Object.assign(board, {x, y, zoom, fitted})
+  board.transform()
 }
 
 function refreshPaused() {
