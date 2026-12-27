@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from io import TextIOWrapper
 import json
 import logging
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from typing import Final, Generic, NotRequired, Sequence, TypeAlias, TypedDict, 
 
 
 ROOT: Final = Path(__file__).resolve().parent
-SCRIPT_TIMEOUT_SECONDS: Final = 30
+SCRIPT_STATE: Final = "script-state"
 _Output = TypeVar("_Output", covariant=True)
 
 
@@ -130,7 +131,7 @@ class Run:
 
 
 def _state_file(directory: Path) -> Path:
-    file = directory / "state.json"
+    file = directory.resolve() / "state.json"
     if file.is_symlink() or file.resolve().is_relative_to(ROOT):
         raise ValueError("Use a regular state file outside the skill.")
 
@@ -153,6 +154,8 @@ class StartRunUseCase:
             directory = Path(tempfile.mkdtemp(prefix="duplicate-check-"))
 
         file = _state_file(directory)
+        if not file.exists() and (file.parent / SCRIPT_STATE).exists():
+            raise ValueError("Use a fresh run directory without existing script state.")
         with file.open("x", encoding="utf-8") as initial:
             initial.write(json.dumps(state))
 
@@ -249,16 +252,23 @@ class ResolveStepFilesUseCase:
 class ScriptRequest:
     path: Path
     state: RunState
+    directory: Path
 
 
 def _script(request: ScriptRequest) -> Result[str]:
     try:
+        state = request.directory / SCRIPT_STATE
+        state.mkdir(mode=0o700, exist_ok=True)
+        if state.resolve() != state:
+            return Failure("Script state must stay inside the run directory.")
+
         process = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(request.path)],
             input=json.dumps(request.state), capture_output=True, text=True, encoding="utf-8",
-            timeout=SCRIPT_TIMEOUT_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            env=dict(os.environ, TEDDYPATH_STATE_DIR=str(state)),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
-    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError) as error:
         return Failure(str(error))
 
     if process.returncode:
@@ -341,7 +351,7 @@ class AdvanceStepOrchestrator:
 
         candidate: Result[RunState] = Success(request.state)
         if scripts.value.counter is not None:
-            count = ScriptRequest(scripts.value.counter, request.state)
+            count = ScriptRequest(scripts.value.counter, request.state, request.file.parent)
             # Attach the duplicate report to the proposed checkpoint
             candidate = self.count_orders.Execute(count)
 
@@ -350,7 +360,7 @@ class AdvanceStepOrchestrator:
 
         verified: Result[None] = Success(None)
         if scripts.value.verifier is not None:
-            check = ScriptRequest(scripts.value.verifier, candidate.value)
+            check = ScriptRequest(scripts.value.verifier, candidate.value, request.file.parent)
             # Verify either the selected CSV or the newly computed report
             verified = self.verify_step.Execute(check)
 

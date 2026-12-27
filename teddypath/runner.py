@@ -15,7 +15,7 @@ from typing import Final, Generic, TypeAlias, TypedDict, TypeVar
 
 
 ROOT: Final = Path(__file__).resolve().parents[1]
-SCRIPT_TIMEOUT_SECONDS: Final = 30
+SCRIPT_STATE: Final = "script-state"
 MAX_PASSES: Final = 100
 
 # A copied runner has no TeddyPath package to import these contracts from.
@@ -293,6 +293,8 @@ class StartRunUseCase:
             directory = Path(tempfile.mkdtemp(prefix="skill-run-"))
 
         file = _state_file(directory)
+        if not file.exists() and (file.parent / SCRIPT_STATE).exists():
+            raise ValueError("Use a fresh run directory without existing script state.")
         with file.open("x", encoding="utf-8") as initial:
             initial.write(json.dumps(state))
 
@@ -390,17 +392,22 @@ class Script:
     path: Path
     arguments: tuple[str, ...]
     stdin: str
+    directory: Path
 
 
 def _run_script(script: Script) -> Result[bytes]:
     try:
+        state = script.directory / SCRIPT_STATE
+        state.mkdir(mode=0o700, exist_ok=True)
+        if state.resolve() != state:
+            return Failure("Script state must stay inside the run directory.")
+
         process = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(script.path), *script.arguments],
             input=script.stdin.encode("utf-8"), capture_output=True,
-            timeout=SCRIPT_TIMEOUT_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=dict(os.environ, TEDDYPATH_STATE_DIR=str(state)),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except subprocess.TimeoutExpired:
-        return Failure(f"{script.path.name} timed out after {SCRIPT_TIMEOUT_SECONDS} seconds.")
     except (OSError, ValueError) as error:
         return Failure(f"{script.path.name}: {error}")
 
@@ -418,6 +425,7 @@ class ExecuteStepRequest:
     values: dict[str, str]
     answer: str | None
     final: bool
+    directory: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,7 +464,9 @@ class ExecuteStepUseCase:
         if step.output and not result.value.text.strip():
             return Failure(f"Expected a value for {step.output}.")
 
-        verification = Script(verifier, arguments, result.value.text) if verifier is not None else None
+        verification = None
+        if verifier is not None:
+            verification = Script(verifier, arguments, result.value.text, request.directory)
         return Success(StepExecution(result.value, verification))
 
     def _path(self, name: str | None) -> Path | None:
@@ -484,7 +494,7 @@ class ExecuteStepUseCase:
         if command is None:
             return Failure("Expected an answer to the current model instruction.")
 
-        result = _run_script(Script(command, arguments, ""))
+        result = _run_script(Script(command, arguments, "", request.directory))
         if isinstance(result, Failure):
             return result
 
@@ -561,7 +571,9 @@ class AdvanceStepOrchestrator:
     save_progress: SaveProgressUseCase
 
     def Orchestrate(self, request: AdvanceStepRequest) -> Result[CompletedStep]:
-        action = ExecuteStepRequest(request.step, request.state["values"], request.answer, request.final)
+        action = ExecuteStepRequest(
+            request.step, request.state["values"], request.answer, request.final, request.file.parent
+        )
         # Resolve the submitted answer or execute the bundled Python file
         execution = self.execute_step.Execute(action)
         if isinstance(execution, Failure):

@@ -26,6 +26,11 @@ execute = "scripts/collect.py"
 CHECK: Final = 'verify = "scripts/check.py"\n'
 WRITE_BYTES: Final = 'import sys\nsys.stdout.buffer.write(b"\\xff\\x00\\r\\n")\n'
 MARK: Final = 'from pathlib import Path\nPath("ran").touch()\n'
+SESSION: Final = """\
+import os
+from pathlib import Path
+marker = Path(os.environ["TEDDYPATH_STATE_DIR"]) / "attempt"
+"""
 
 
 class CopiedRunnerTests(unittest.TestCase):
@@ -81,6 +86,61 @@ instruction = "Review 🍐 orders."
     def _progress(self) -> dict[str, object]:
         progress: dict[str, object] = json.loads((self.run_dir / "state.json").read_bytes())
         return progress
+
+    def test_verifier_state_survives_retry_in_the_same_run(self) -> None:
+        # Arrange
+        self._install(SCRIPT + CHECK, SESSION + 'print(marker.exists())\n')
+        check = SESSION + """
+import sys
+if sys.stdin.read() == "False":
+    marker.touch()
+    sys.exit("retry")
+"""
+        (self.scripts / "check.py").write_text(check, encoding="utf-8")
+        blocked = self._start()
+        pending = self._progress()
+
+        # Act
+        result = self._run("next", str(self.run_dir))
+
+        # Assert
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn(b"retry", blocked.stderr)
+        self.assertEqual(pending["index"], 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"True")
+        self.assertEqual(self._progress()["index"], 1)
+
+    def test_start_rejects_leftover_script_state_without_a_checkpoint(self) -> None:
+        # Arrange
+        self._install(SCRIPT, MARK)
+        (self.run_dir / "script-state").mkdir()
+
+        # Act
+        result = self._start()
+
+        # Assert
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"fresh run directory", result.stderr)
+        self.assertFalse((self.run_dir / "state.json").exists())
+        self.assertFalse((self.root / "ran").exists())
+
+    def test_separate_runs_have_independent_script_files(self) -> None:
+        # Arrange
+        self._install(SCRIPT, SESSION + 'print(marker.exists())\nmarker.touch()\n')
+        first = self._start()
+        other = self.root / "other"
+        other.mkdir()
+
+        # Act
+        result = self._run("start", "--directory", str(other))
+
+        # Assert
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"False")
+        self.assertTrue((self.run_dir / "script-state" / "attempt").is_file())
+        self.assertTrue((other / "script-state" / "attempt").is_file())
 
     def test_terminal_script_without_a_text_consumer_preserves_binary_stdout(self) -> None:
         # Arrange

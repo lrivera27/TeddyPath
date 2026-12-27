@@ -165,6 +165,7 @@
           </div>
           <textarea class="code" id="script" rows="6" spellcheck="false" autocapitalize="off" placeholder="Paste trusted Python here"></textarea>
           <p class="hint">Python 3.11, standard library only. Read <code>sys.argv[1:]</code> and print the result to stdout.</p>
+          <p class="hint">Scripts and checks can share files across steps and retries in <code>os.environ["TEDDYPATH_STATE_DIR"]</code>. Each run gets its own folder.</p>
         </div>
         <details class="setting" id="loop-settings">
           <summary><span data-icon="loop">Loop</span><span id="loop-label">Off</span></summary>

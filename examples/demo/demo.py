@@ -24,7 +24,7 @@ class Demo:
         runner = ROOT.parent / "duplicate-check" / "runner.py"
         process = subprocess.run(
             [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(runner), "next", str(directory), *args],
-            capture_output=True, text=True, encoding="utf-8", timeout=35,
+            capture_output=True, text=True, encoding="utf-8",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
         if process.returncode:

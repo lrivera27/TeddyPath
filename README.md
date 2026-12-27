@@ -86,7 +86,27 @@ the same arguments and the result on stdin. Only after both files exit
 successfully does the runner pass the path to the model. On failure, fix
 the issue and run `python -I -S -B -X utf8 scripts/run.py next "RUN_DIR"`
 with the printed run directory. The pending step runs again, so write
-scripts that can safely retry. Each script has a 30-second timeout.
+scripts that can safely retry. TeddyPath waits for scripts and checks
+to finish without a time limit. Interrupt the runner to stop a stuck step.
+
+## Keep script state for one run
+
+Each `start` creates a new session. Scripts and checks receive its absolute
+`script-state` folder path in `TEDDYPATH_STATE_DIR`. For example, a script
+can count attempts across calls to `next` without changing its output.
+
+```python
+import os
+from pathlib import Path
+
+attempts = Path(os.environ["TEDDYPATH_STATE_DIR"]) / "attempts.txt"
+count = int(attempts.read_text(encoding="utf-8")) if attempts.exists() else 0
+attempts.write_text(str(count + 1), encoding="utf-8")
+```
+
+Files persist across steps, loops, failed checks and retries. Use a fresh
+directory for each `start --directory`. Leave the runner's `state.json`
+alone. Delete the run directory when you no longer need its files or progress.
 
 ## Find saved paths
 
