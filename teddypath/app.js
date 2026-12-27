@@ -1,5 +1,7 @@
 const id = name => document.getElementById(name)
 const paths = {
+  flask:'M9 3h6m-5 0v7l-6 9a1.4 1.4 0 0 0 1.2 2h13.6a1.4 1.4 0 0 0 1.2-2l-6-9V3M8 14h8',
+  play:'M6 4v16l14-8z',
   sidebar:'M3 4h18v16H3zM10 4v16', left:'m15 6-6 6 6 6',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
   wrap:'M3 5h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 17h4',
@@ -1159,3 +1161,364 @@ document.addEventListener('visibilitychange', refresh)
 setInterval(refresh, REFRESH_MS)
 setInterval(() => api('/alive').catch(() => {}), 30000)
 perform(initialize)
+
+// Offline tests use a separate, portable data file. Only the runner decides which steps are visited.
+;(() => {
+  const dialog = id('mock-dialog')
+  const fileLimit = 1024 * 1024
+  const note = id('mock-note')
+  const hint = note.textContent
+  const sessions = new WeakMap()
+  const otherResult = new WeakMap()
+  const keyFor = (step, i) => step.stepId || String(i+1)
+  let defaults, example, cards, draft
+
+  function restoreSamples() {
+    const sample = structuredClone(defaults)
+    const previous = sessions.get(state)
+    if (!previous) return sample
+    for (const key of Object.keys(sample.inputs)) {
+      if (Object.hasOwn(previous.inputs, key)) sample.inputs[key] = previous.inputs[key]
+    }
+    for (const [key, card] of cards) {
+      const saved = previous.responses.get(card.step)
+      if (saved?.shape === card.shape) sample.steps[key] = saved.replies
+    }
+    if (previous.expect) sample.expect = previous.expect
+    return sample
+  }
+
+  dialog.onclose = () => {
+    const responses = new Map()
+    for (const [key, card] of cards) {
+      responses.set(card.step, {shape:card.shape, replies:example.steps[key]})
+    }
+    sessions.set(state, {inputs:example.inputs, expect:example.expect, responses})
+  }
+
+  onClick('test-offline', () => perform(async () => {
+    if ((!plan || plan.error) && !await checkPlan(true)) return
+    lockEditor(true)
+    try {
+      draft = definition()
+      defaults = await api('/mock/template', draft)
+      cards = new Map(state.steps.map((step, i) => {
+        const key = keyFor(step, i)
+        const first = defaults.steps[key][0]
+        const shape = [step.kind, step.verify !== null, Boolean(first.answer)].join('/')
+        return [key, {step, index:i, shape}]
+      }))
+      showSamples(restoreSamples())
+    } finally {
+      lockEditor(false)
+    }
+    dialog.showModal()
+    if (selected > 0) id('mock-steps').children[selected].scrollIntoView({block:'nearest'})
+  }))
+
+  function message(text = hint, error = false) {
+    note.classList.toggle('problem', error)
+    note.textContent = text
+  }
+
+  function clearResults() {
+    message()
+    id('mock-trace').replaceChildren()
+    const title = example.expect ? 'Ready to compare' : 'Ready to test'
+    id('mock-status').replaceChildren(labeled('mock-title', 'flask', title),
+      el('p', 'hint', 'Run the test to see the path, the values passed between steps and the final output.'))
+  }
+
+  function showSamples(sample) {
+    example = sample
+    const inputs = id('mock-inputs')
+    inputs.replaceChildren()
+    if (Object.keys(example.inputs).length) {
+      inputs.append(el('h3', '', 'Skill inputs'))
+      for (const name of Object.keys(example.inputs)) {
+        inputs.append(textField(name, example.inputs, name))
+      }
+    }
+    const steps = id('mock-steps')
+    steps.replaceChildren()
+    for (const [key, card] of cards) {
+      const block = el('details', 'mock-card ' + card.step.kind)
+      block.open = card.index === Math.max(0, selected)
+      block.append(cardSummary(card))
+      card.body = el('div', 'mock-responses')
+      block.append(card.body)
+      steps.append(block)
+      drawReplies(key)
+    }
+    showExpectation()
+    clearResults()
+    id('mock-setup').scrollTop = id('mock-results').scrollTop = 0
+  }
+
+  function cardSummary({step, index}) {
+    const title = stepName(step, index)
+    const summary = el('summary', 'row')
+    const name = el('b', 'grow', title)
+    name.title = title
+    summary.append(el('span', 'emblem', String(index+1)), name,
+      el('span', 'muted', step.kind === 'script' ? 'Script' : 'Model'), icon('down'))
+    return summary
+  }
+
+  function textField(label, record, field) {
+    const container = el('label', 'mock-field', label)
+    const input = el('textarea', 'code')
+    input.rows = Math.min(6, record[field].split('\n').length)
+    input.value = record[field]
+    input.spellcheck = false
+    input.oninput = () => {
+      record[field] = input.value
+      clearResults()
+    }
+    container.append(input)
+    return container
+  }
+
+  async function readText(file) {
+    if (file.size > fileLimit) throw Error('Choose a file up to 1 MiB.')
+    try {
+      return new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await file.arrayBuffer())
+    } catch {
+      throw Error('Choose a UTF-8 text file.')
+    }
+  }
+
+  function outputField(reply) {
+    const field = textField('Script output (stdout)', reply, 'stdout')
+    const row = el('div', 'mock-output')
+    const browse = el('button', 'link', 'Load text')
+    browse.title = 'Use previously saved stdout from a UTF-8 file'
+    const input = el('input')
+    input.type = 'file'
+    input.hidden = true
+    browse.onclick = () => { input.value = ''; input.click() }
+    input.onchange = async () => {
+      if (!input.files.length) return
+      try {
+        const text = await readText(input.files[0])
+        if (!row.isConnected) return
+        reply.stdout = text
+        field.querySelector('textarea').value = text
+        clearResults()
+      } catch (error) {
+        message(error.message, true)
+      }
+    }
+    row.append(field, browse, input)
+    return row
+  }
+
+  function selectField(label, choices, value, change) {
+    const select = el('select')
+    select.setAttribute('aria-label', label)
+    for (const [key, text] of choices) select.add(new Option(text, key))
+    select.value = value
+    select.onchange = () => { change(select.value); clearResults() }
+    return select
+  }
+
+  function sourceDetails(step) {
+    const details = el('details', 'mock-source')
+    const script = step.kind === 'script'
+    const title = !script ? 'instruction' : step.describe ? 'brief' : 'script'
+    const text = !script ? step.text : step.describe ? step.brief : step.script
+    details.append(el('summary', '', 'View ' + title + (step.verify ? ' and check' : '')), el('pre', '', text))
+    if (step.verify) details.append(el('b', '', 'Python check'), el('pre', '', step.verify))
+    return details
+  }
+
+  function drawReplies(key) {
+    const {step, body} = cards.get(key)
+    const replies = example.steps[key]
+    const original = defaults.steps[key][0]
+    const names = inputNames(step)
+    const bindings = [names.length && 'Takes ' + names.join(', '), step.output && 'Produces ' + step.output].filter(Boolean)
+    body.replaceChildren(sourceDetails(step))
+    if (bindings.length) body.append(el('p', 'hint', bindings.join(' · ')))
+    if (original.answer === '') {
+      body.append(el('p', 'hint', 'This instruction needs only an acknowledgement.'))
+      return
+    }
+    replies.forEach((reply, i) => {
+      const group = el('div', 'mock-reply')
+      const line = el('div', 'row')
+      line.append(el('b', 'grow', replies.length === 1 ? 'Response' : 'Response ' + (i+1)))
+      if (step.kind === 'script') {
+        const mode = 'error' in reply ? 'error' : 'stdout'
+        line.append(selectField('Script result', [['stdout','Return output'],['error','Fail script']], mode, next => {
+          replies[i] = otherResult.get(reply) ?? (next === 'error' ? {error:'Script failed'} : {...original})
+          otherResult.set(replies[i], reply)
+          drawReplies(key)
+        }))
+      }
+      if (replies.length > 1) {
+        const remove = el('button', 'square danger')
+        remove.setAttribute('aria-label', 'Remove response ' + (i+1))
+        remove.append(icon('trash'))
+        remove.onclick = () => { replies.splice(i, 1); drawReplies(key); clearResults() }
+        line.append(remove)
+      }
+      group.append(line)
+      if (step.routes.length && 'stdout' in reply) {
+        const routes = step.routes.map(([value, target]) => [value, value + ' → ' + target])
+        group.append(selectField('Fill from result route', [['','Fill from result route…'], ...routes], '', value => {
+          if (value) reply.stdout = value + '\n'
+          drawReplies(key)
+        }))
+      }
+      if ('error' in reply) group.append(textField('Error message', reply, 'error'))
+      if ('stdout' in reply) group.append(outputField(reply))
+      if ('answer' in reply) group.append(textField('Model answer', reply, 'answer'))
+      if ('check' in reply) {
+        const check = el('label', 'row', 'Python check')
+        check.append(selectField('Python check', [['pass','Pass'],['fail','Fail']], reply.check ? 'pass' : 'fail',
+          value => { reply.check = value === 'pass' }))
+        group.append(check)
+      }
+      body.append(group)
+    })
+    const add = el('button', 'link', 'Add response')
+    add.prepend(icon('plus'))
+    add.onclick = () => {
+      replies.push({...original})
+      drawReplies(key)
+      clearResults()
+      body.querySelector('.mock-reply:last-of-type textarea').focus()
+    }
+    body.append(add, el('p', 'hint', 'Each visit or retry takes the next response. The last repeats on later visits.'))
+  }
+
+  function showExpectation() {
+    const area = id('mock-expectation')
+    area.replaceChildren()
+    if (!example.expect) return
+    const top = el('div', 'row split-row')
+    const remove = el('button', 'link', 'Clear')
+    remove.onclick = () => { delete example.expect; showExpectation(); clearResults() }
+    top.append(el('h3', '', 'Expected result'), remove)
+    area.append(top, outcome(example.expect))
+    if (example.expect.calls) area.append(el('p', 'hint', 'Includes the inputs and check data for each visit.'))
+  }
+
+  function visitName(key) {
+    const card = cards.get(key)
+    if (!card) return key
+    return card.step.title.trim() || 'Step ' + (card.index + 1)
+  }
+
+  function outcome(actual) {
+    const summary = el('div', 'mock-outcome')
+    summary.append(el('p', 'hint', actual.path.map(visitName).join(' → ')))
+    if (actual.blocked) summary.append(el('b', '', 'Blocked at ' + actual.blocked))
+    else if (actual.stdout === null) summary.append(el('b', '', 'Finished on a model step'))
+    else summary.append(el('b', '', 'Final stdout'), el('pre', '', JSON.stringify(actual.stdout)))
+    return summary
+  }
+
+  function showReport(report) {
+    const {passed, actual, trace} = report
+    const status = id('mock-status')
+    const text = example.expect ? (passed ? 'Matches expected result' : 'Result differs from expected') :
+      passed ? 'Test complete' : 'Blocked at ' + visitName(trace.at(-1).step)
+    status.replaceChildren(labeled('mock-title ' + (passed ? 'pass' : 'problem'), passed ? 'ok' : 'alert', text),
+      outcome(actual))
+    if (actual.blocked) status.append(el('p', 'hint', trace.at(-1).error))
+    if (report.different_call) {
+      const key = trace[report.different_call-1].step
+      status.append(el('p', 'hint problem', 'Inputs differ at ' + visitName(key) + ' on visit ' + report.different_call + '.'))
+    }
+    if (!example.expect) {
+      const keep = el('button', 'link', 'Use as expected result')
+      keep.onclick = () => { example.expect = actual; showExpectation(); clearResults() }
+      status.append(keep)
+    }
+    const events = id('mock-trace')
+    events.replaceChildren(el('h3', '', 'Step trace'))
+    for (const [index, event] of trace.entries()) {
+      const card = cards.get(event.step)
+      const block = el('details', 'mock-card ' + card.step.kind)
+      const differs = report.different_call === index+1
+      block.open = differs || Boolean(event.error) || trace.length === 1
+      const summary = cardSummary(card)
+      const badge = differs ? 'Mismatch' : event.error ? event.retry ? 'Retried' : 'Blocked' :
+        event.check ? 'Check passed' : 'Complete'
+      summary.querySelector('.muted').replaceWith(el('span', differs || event.error ? 'problem' : 'pass', badge))
+      block.append(summary)
+      const details = el('div', 'mock-event')
+      const show = (name, value) => details.append(el('b', '', name), el('pre', '', JSON.stringify(value)))
+      if (differs) {
+        show('Expected call', example.expect.calls[index])
+        show('Actual call', actual.calls[index])
+      }
+      if (Object.keys(event.inputs).length) show('Inputs in argument order', event.inputs)
+      if ('previous' in event) show('Previous result', event.previous)
+      if ('stdout' in event) show('Script output', event.stdout)
+      if ('answer' in event) show('Model answer', event.answer || 'Acknowledged')
+      if ('check' in event) show(event.check ? 'Check passed with stdin' : 'Check failed with stdin', event.stdin)
+      if (event.error) details.append(el('p', 'problem', event.error))
+      const edit = el('button', 'link', 'Edit mock')
+      edit.onclick = () => {
+        card.body.parentElement.open = true
+        card.body.parentElement.querySelector('summary').focus()
+        card.body.parentElement.scrollIntoView({block:'nearest'})
+      }
+      details.append(edit)
+      block.append(details)
+      events.append(block)
+    }
+    id('mock-results').scrollTop = 0
+    id('mock-results').focus({preventScroll:true})
+  }
+
+  async function submit(path, contents) {
+    if (dialog.inert) return
+    dialog.inert = true
+    try {
+      const result = await api(path === 'run' ? '/mock/run' : '/mock/load', {...draft, mock:contents})
+      if (!dialog.open) return
+      dialog.inert = false
+      message()
+      if (path === 'run') showReport(result)
+      if (path === 'load') showSamples(result)
+      if (path === 'save') download(result)
+    } catch (error) {
+      message(error.message, true)
+    } finally {
+      dialog.inert = false
+    }
+  }
+  function download(sample) {
+    let blob = new Blob([JSON.stringify(sample, null, 2) + '\n'], {type:'application/json'})
+    if (blob.size > fileLimit) blob = new Blob([JSON.stringify(sample)], {type:'application/json'})
+    const link = el('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = plan.slug + '.mock.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  }
+
+  onClick('mock-run', () => submit('run', JSON.stringify(example)))
+  onClick('mock-save', () => submit('save', JSON.stringify(example)))
+  onClick('mock-reset', () => {
+    if (confirm('Replace the current mocks and expected result with fresh samples?')) showSamples(structuredClone(defaults))
+  })
+  onClick('mock-load', () => {
+    id('mock-file').value = ''
+    id('mock-file').click()
+  })
+  id('mock-file').onchange = async event => {
+    const file = event.target.files[0]
+    if (!file) return
+    try {
+      const contents = await readText(file)
+      await submit('load', contents)
+    } catch (error) {
+      message(error.message, true)
+    }
+  }
+})()

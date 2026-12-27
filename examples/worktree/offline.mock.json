@@ -1,0 +1,25 @@
+{
+  "inputs": {
+    "repo": "sample-repo",
+    "branch": "task-5",
+    "worktrees": "sample-trees"
+  },
+  "steps": {
+    "1": [
+      {"error": "Repository busy"},
+      {"stdout": "sample-trees/task-5\n", "check": true}
+    ],
+    "2": [{"answer": ""}]
+  },
+  "expect": {
+    "path": ["1", "1", "2"],
+    "blocked": null,
+    "stdout": null,
+    "calls": [
+      {"inputs": [["repo", "sample-repo"], ["branch", "task-5"], ["worktrees", "sample-trees"]]},
+      {"inputs": [["repo", "sample-repo"], ["branch", "task-5"], ["worktrees", "sample-trees"]],
+       "stdin": "sample-trees/task-5"},
+      {"inputs": [["worktree", "sample-trees/task-5"]]}
+    ]
+  }
+}

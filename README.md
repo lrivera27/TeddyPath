@@ -90,6 +90,70 @@ scripts that can safely retry. Scripts and checks have no timeout by default.
 Set **Python settings → Timeout** on a step to limit each process separately
 to 1–86,400 seconds. The JSON field is `timeout_seconds`.
 
+## Test a workflow offline with mocks
+
+Open a board and choose **Test offline**. You can test unsaved changes
+and scripts that are still briefs. TeddyPath generates editable samples
+from the workflow's inputs, outputs, routes and checks. It never runs
+your scripts, checks, shared modules or a model during a mock test.
+
+1. Replace the sample inputs. Expand a card to read its code or instruction.
+   Enter the exact text a script would print, including any final newline,
+   or choose **Load text** to reuse previously saved UTF-8 output. Supply
+   answers on model steps. A routing card can fill in a known result.
+2. Choose **Run test**. Expand a visit in **Step trace** to see the arguments
+   in order, what a check received on stdin, and where the run stopped.
+3. Try **Fail script** or set a Python check to **Fail**. Choose **Add response**
+   to retry that step with another value. A failed attempt never publishes
+   its output. Each retry, loop pass or return visit takes the next response.
+   The last response repeats on later visits. A failure with no further
+   response leaves the step blocked.
+4. Choose **Use as expected result** to check the path, arguments, check
+   inputs, previous results, failure stage and exact final stdout on replay.
+   An expected block can pass a test. Change a response and run again to
+   see the first difference in the calls.
+5. Choose **Save JSON** before leaving the board. **Open JSON** reuses the
+   file in the editor. Save a separate file for each scenario. Samples are
+   plaintext, so use fictional data and keep files outside the skill.
+
+This tests the workflow's wiring. Test the Python implementation separately
+with trusted local fixtures. The editor validates the same plan as Save.
+Mock runs ignore saved paths and leave drafts, installed files, checkpoints
+and run history alone. Normal `start` and `next` always use the real skill.
+
+### Replay a mock from a copied skill
+
+From a saved skill folder, use Python 3.11+ to create a starter file.
+Skip the first command if you already saved a case in the editor.
+Re-save older skills in TeddyPath to get the updated runner.
+
+```powershell
+python -I -S -B -X utf8 scripts/run.py mock --template ../example.mock.json
+python -I -S -B -X utf8 scripts/run.py mock ../example.mock.json
+```
+
+`--template` refuses to overwrite an existing file. Omit the filename to
+print the template. The runner accepts UTF-8 JSON files up to 1 MiB.
+Each card has a list of responses keyed by its step ID or, if unnamed,
+its one-based card number. Give steps IDs to keep them stable across edits.
+Supply all inputs and cards, including branches you plan to skip.
+
+For the **Start task** example above, open
+[`examples/worktree/offline.mock.json`](examples/worktree/offline.mock.json).
+It simulates a failed setup, a successful retry and a verified handoff to
+the instruction. No Git commands run and no worktree is created.
+
+- Use `{"stdout":"ready\n","check":true}` for a checked script, or
+  `{"error":"Busy"}` for a script failure. A script failure skips its check.
+- Use `{"answer":"go"}` for a model reply and `{"answer":""}` for a simple
+  acknowledgement. Include a boolean `check` only for steps with a verifier.
+- The JSON report contains `passed`, `actual` and the visited `trace`. Copy
+  `actual` to the case's optional `expect` field to require that result.
+  Omit `expect.calls` to compare just the path, final stdout and failure
+  stage. A run ending on a model step has `null` stdout. A script can
+  return an empty string. The command exits with code 1 for an unexpected
+  block, mismatch or invalid case. Invalid cases report `BLOCKED` on stderr.
+
 ## Choose the next step from a script result
 
 In **Routing**, give each destination a step ID. On the deciding Python

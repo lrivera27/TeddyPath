@@ -24,6 +24,8 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 SCRIPT_STATE: Final = "script-state"
 MAX_PASSES: Final = 100
 MAX_AUTO_STEPS: Final = 100
+MAX_MOCK_BYTES: Final = 1_048_576
+MAX_TRACE_BYTES: Final = 4 * MAX_MOCK_BYTES
 CANCEL_POLL_SECONDS: Final = 0.2
 MAX_TIMEOUT_SECONDS: Final = 86_400
 IDENTIFIER: Final = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,47}")
@@ -47,6 +49,7 @@ Result: TypeAlias = Success[_Output] | Failure
 
 @dataclass(frozen=True, slots=True)
 class Step:
+    number: int
     name: str
     inputs: tuple[str, ...]
     output: str | None
@@ -56,6 +59,11 @@ class Step:
     routing: "Routing"
     shared: bool
     timeout: int | None
+
+    @property
+    def key(self) -> str:
+        # A fixed loop revisits the same card even as the schedule index changes.
+        return self.routing.label or str(self.number)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,10 +147,10 @@ def visits(loops: list[tuple[int, int]]) -> list[int]:
 
 
 class ReadPlanUseCase:
-    def Execute(self, file: Path) -> Result[Plan]:
+    def Execute(self, file: Path | bytes) -> Result[Plan]:
         # Read the exact bytes that identify this run's plan
         try:
-            raw = file.read_bytes()
+            raw = file.read_bytes() if isinstance(file, Path) else file
             data: dict[str, object] = tomllib.loads(raw.decode("utf-8"))
         except (OSError, ValueError) as error:
             return Failure(str(error))
@@ -178,7 +186,7 @@ class ReadPlanUseCase:
         loops = [self._loop(item, n) for n, item in enumerate(steps, 1)]
         order = visits(loops)
         shared = any(isinstance(item, dict) and item.get('modules') for item in steps)
-        operations = [self._step(item, shared) for item in steps]
+        operations = [self._step(item, shared, n) for n, item in enumerate(steps, 1)]
         return tuple(operations[i] for i in order)
 
     def _loop(self, data: object, number: int) -> tuple[int, int]:
@@ -190,7 +198,7 @@ class ReadPlanUseCase:
             raise ValueError("Expected integer loop settings.")
         return start, passes
 
-    def _step(self, data: object, shared: bool) -> Step:
+    def _step(self, data: object, shared: bool, number: int) -> Step:
         if not isinstance(data, dict) or data.get("mode") not in ("python", "model"):
             raise ValueError("Expected a model or Python step in skill.toml.")
         model = data["mode"] == "model"
@@ -198,7 +206,7 @@ class ReadPlanUseCase:
         if model and route.routes:
             raise ValueError("Result routes require a Python step.")
         return Step(
-            self._field(data, "name"), self._names(data.get("inputs", [])),
+            number, self._field(data, "name"), self._names(data.get("inputs", [])),
             self._field(data, "output") if "output" in data else None,
             self._field(data, "instruction") if model else None,
             None if model else self._field(data, "execute"),
@@ -475,6 +483,11 @@ def _needs_previous(plan: Plan, index: int) -> bool:
     return following.instruction is not None and not following.inputs
 
 
+def _terminal_output(plan: Plan, index: int) -> bool:
+    link = plan.links[index]
+    return not link.choices and link.following == len(plan.steps)
+
+
 @dataclass(frozen=True, slots=True)
 class ResumeRunRequest:
     plan: Plan
@@ -638,6 +651,25 @@ class StepExecution:
     verification: Script | None
 
 
+def _script_output(stdout: bytes, step: Step, final: bool) -> Result[StepOutput]:
+    # Unbound terminal output has no textual consumer and may be binary.
+    if final and step.output is None and step.verify is None:
+        return Success(StepOutput("", stdout))
+
+    try:
+        text = stdout.decode("utf-8").rstrip("\r\n")
+    except UnicodeDecodeError as error:
+        return Failure(str(error))
+
+    return Success(StepOutput(text, stdout))
+
+
+def _require_output(step: Step, text: str) -> Failure | None:
+    if step.output and not text.strip():
+        return Failure(f"Expected a value for {step.output}.")
+    return None
+
+
 class ExecuteStepUseCase:
     def Execute(self, request: ExecuteStepRequest) -> Result[StepExecution]:
         # Require the agent's named answer and bind this step's inputs
@@ -659,8 +691,9 @@ class ExecuteStepUseCase:
             return result
 
         # Require a value before handing a named result to the verifier
-        if step.output and not result.value.text.strip():
-            return Failure(f"Expected a value for {step.output}.")
+        missing = _require_output(step, result.value.text)
+        if missing is not None:
+            return missing
 
         verification = None
         if verifier is not None:
@@ -698,16 +731,7 @@ class ExecuteStepUseCase:
         if isinstance(result, Failure):
             return result
 
-        # Unbound terminal output has no textual consumer and may be binary.
-        if request.final and request.step.output is None and request.step.verify is None:
-            return Success(StepOutput("", result.value))
-
-        try:
-            text = result.value.decode("utf-8").rstrip("\r\n")
-        except UnicodeDecodeError as error:
-            return Failure(str(error))
-
-        return Success(StepOutput(text, result.value))
+        return _script_output(result.value, request.step, request.final)
 
 
 class VerifyStepUseCase:
@@ -729,34 +753,37 @@ class SaveProgressRequest:
     link: Transition | None = None
 
 
+def _advance_state(state: State, output: str | None, text: str, link: Transition) -> Result[State]:
+    target = link.choices.get(text.strip()) if link.choices else link.following
+    if target is None:
+        return Failure("Unknown result. Expected one of: " + ", ".join(link.choices))
+
+    values = state["values"].copy()
+    if output is not None:
+        values[output] = text
+
+    index = state["index"]
+    visited = set(state.get("visited", []))
+    visited.add(index)
+    advanced: State = {**state, "index": target, "previous": index, "values": values, "visited": sorted(visited)}
+    return Success(advanced)
+
+
 class SaveProgressUseCase:
     def Execute(self, request: SaveProgressRequest) -> Result[State]:
         # Advance a fresh state so a failed write leaves this step pending
         link = request.link or Transition(request.state["index"] + 1)
-        target = link.choices.get(request.text.strip()) if link.choices else link.following
-        if target is None:
-            return Failure("Unknown result. Expected one of: " + ", ".join(link.choices))
-
-        # Record the accepted output and the selected destination together
-        advanced = self._advance(request, target)
+        advanced = _advance_state(request.state, request.output, request.text, link)
+        if isinstance(advanced, Failure):
+            return advanced
 
         # Publish the checkpoint before releasing the next instruction
         try:
-            _replace_json(request.file, advanced)
+            _replace_json(request.file, advanced.value)
         except OSError as error:
             return Failure(f"Could not save progress: {error}")
 
-        return Success(advanced)
-
-    def _advance(self, request: SaveProgressRequest, target: int) -> State:
-        values = request.state["values"].copy()
-        if request.output is not None:
-            values[request.output] = request.text
-
-        index = request.state["index"]
-        visited = set(request.state.get("visited", []))
-        visited.add(index)
-        return {**request.state, "index": target, "previous": index, "values": values, "visited": sorted(visited)}
+        return advanced
 
 
 @dataclass(frozen=True, slots=True)
@@ -807,6 +834,356 @@ class AdvanceStepOrchestrator:
 
         completed = CompletedStep(saved.value, execution.value.output)
         return Success(completed)
+
+
+class MockReply(TypedDict, total=False):
+    stdout: str
+    answer: str
+    error: str
+    check: bool
+
+
+class MockCall(TypedDict):
+    # Pairs preserve argument order even when JSON objects are sorted by another editor.
+    inputs: list[list[str]]
+    previous: NotRequired[str]
+    stdin: NotRequired[str]
+
+
+class MockOutcome(TypedDict):
+    path: list[str]
+    stdout: str | None
+    blocked: str | None
+    calls: NotRequired[list[MockCall]]
+
+
+class MockCase(TypedDict):
+    inputs: dict[str, str]
+    steps: dict[str, list[MockReply]]
+    expect: NotRequired[MockOutcome]
+
+
+def _default_routes(plan: Plan) -> dict[int, str]:
+    # Prefer a branch that is already known to finish, even when the first choice is a retry.
+    routes: dict[int, str] = {}
+    finished = {len(plan.steps)}
+    pending = set(range(len(plan.steps)))
+    while pending:
+        before = len(pending)
+        for index in sorted(pending, reverse=True):
+            link = plan.links[index]
+            if not link.choices and link.following in finished:
+                finished.add(index)
+                pending.remove(index)
+                continue
+            for key, target in link.choices.items():
+                if target not in finished:
+                    continue
+                routes[index] = key
+                finished.add(index)
+                pending.remove(index)
+                break
+        if before == len(pending):
+            raise ValueError("Choose routes that can reach the end of the skill.")
+    return routes
+
+
+def _answer_keys(plan: Plan) -> set[str]:
+    # The final pass of a loop may hand off to a different instruction than earlier passes.
+    return {step.key for index, step in enumerate(plan.steps) if _answer_name(plan, index) is not None}
+
+
+def mock_template(plan: Plan) -> MockCase:
+    """Derive sample data from the interface of each card without loading its files."""
+    inputs = {name: f"Sample {name}" for name in plan.inputs}
+    replies: dict[str, list[MockReply]] = {}
+    routes = _default_routes(plan)
+    answers = _answer_keys(plan)
+    for index, step in enumerate(plan.steps):
+        if step.key in replies:
+            continue
+        reply: MockReply = {}
+        sample = f"Sample {step.output or 'result'}"
+        if step.execute is not None:
+            reply["stdout"] = routes.get(index, sample) + "\n"
+        else:
+            reply["answer"] = sample if step.key in answers else ""
+        if step.verify is not None:
+            reply["check"] = True
+        replies[step.key] = [reply]
+    return {"inputs": inputs, "steps": replies}
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(pairs) != len(result):
+        raise ValueError("Use each mock field only once.")
+    return result
+
+
+def _mock_reply(step: Step, raw: object) -> MockReply:
+    label = f"Step {step.key}"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label}: provide a mock response object.")
+    message: object = raw.get("error")
+    if step.execute is not None and set(raw) == {"error"} and isinstance(message, str) and message.strip():
+        return {"error": message}
+    if "error" in raw:
+        raise ValueError(f"{label}: a script failure requires only a nonempty error message.")
+
+    field = "stdout" if step.execute is not None else "answer"
+    expected = {field} if step.verify is None else {field, "check"}
+    value: object = raw.get(field)
+    if set(raw) != expected or not isinstance(value, str):
+        raise ValueError(f"{label}: expected mock fields " + ", ".join(sorted(expected)) + f" with text for {field}.")
+    reply: MockReply = {"stdout": value} if field == "stdout" else {"answer": value}
+    if step.verify is None:
+        return reply
+    check: object = raw["check"]
+    if not isinstance(check, bool):
+        raise ValueError(f"{label}: use true or false for the mock check.")
+    reply["check"] = check
+    return reply
+
+
+def _expected_call(raw: object) -> MockCall:
+    if not isinstance(raw, dict) or raw.keys() - {"inputs", "previous", "stdin"}:
+        raise ValueError("Use inputs and optional previous and stdin for each expected call.")
+    pairs: object = raw.get("inputs")
+    if not isinstance(pairs, list):
+        raise ValueError("List the inputs of each expected call in argument order.")
+    call: MockCall = {"inputs": []}
+    for pair in pairs:
+        if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(value, str) for value in pair):
+            raise ValueError("Use pairs of input names and values in expected calls.")
+        call["inputs"].append([pair[0], pair[1]])
+    if not all(isinstance(value, str) for key, value in raw.items() if key != "inputs"):
+        raise ValueError("Use text for previous and stdin in expected calls.")
+    if "previous" in raw:
+        call["previous"] = raw["previous"]
+    if "stdin" in raw:
+        call["stdin"] = raw["stdin"]
+    return call
+
+
+def _mock_expectation(raw: object) -> MockOutcome:
+    if not isinstance(raw, dict) or set(raw) - {"calls"} != {"path", "stdout", "blocked"}:
+        raise ValueError("Supply path, stdout and blocked in the expected result.")
+    path: object = raw["path"]
+    stdout: object = raw["stdout"]
+    blocked: object = raw["blocked"]
+    if not isinstance(path, list) or not path or not all(isinstance(key, str) and key for key in path):
+        raise ValueError("Use a list of step keys for the expected path.")
+    if stdout is not None and not isinstance(stdout, str):
+        raise ValueError("Use text or null for the expected stdout.")
+    if blocked is not None and not isinstance(blocked, str):
+        raise ValueError("Use a failure stage or null for blocked.")
+    if blocked is not None and (blocked not in ("script", "check", "output", "route") or stdout is not None):
+        raise ValueError("Expect a blocked script, check, output or route with null stdout.")
+    expected: MockOutcome = {"path": path, "stdout": stdout, "blocked": blocked}
+    if "calls" not in raw:
+        return expected
+    calls: object = raw["calls"]
+    if not isinstance(calls, list) or len(calls) != len(path):
+        raise ValueError("Provide one expected call per step in the path.")
+    expected["calls"] = [_expected_call(call) for call in calls]
+    return expected
+
+
+def read_mock(plan: Plan, raw: bytes) -> MockCase:
+    if len(raw) > MAX_MOCK_BYTES:
+        raise ValueError("Keep the mock file within 1 MiB.")
+    try:
+        data: object = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_fields)
+    except RecursionError as error:
+        raise ValueError("Too many nested fields in the mock file.") from error
+    if not isinstance(data, dict) or data.keys() - {"inputs", "steps", "expect"}:
+        raise ValueError("Use a mock object with inputs, steps and optional expect.")
+    inputs: object = data.get("inputs")
+    if not isinstance(inputs, dict) or inputs.keys() != set(plan.inputs):
+        raise ValueError("Expected mock inputs: " + (", ".join(plan.inputs) or "none") + ".")
+    if not all(isinstance(value, str) and value.strip() for value in inputs.values()):
+        raise ValueError("Supply a nonempty sample value for every input.")
+
+    steps = {step.key: step for step in plan.steps}
+    replies: object = data.get("steps")
+    if not isinstance(replies, dict) or replies.keys() != steps.keys():
+        raise ValueError("Expected mock steps: " + ", ".join(steps) + ". Generate a new template for this skill.")
+    case: MockCase = {"inputs": inputs, "steps": {}}
+    answers = _answer_keys(plan)
+    for key, step in steps.items():
+        items: object = replies[key]
+        if not isinstance(items, list) or not items:
+            raise ValueError(f"Step {key}: supply a list with at least one mock response.")
+        case["steps"][key] = [_mock_reply(step, item) for item in items]
+        if key not in answers and any(reply.get("answer") for reply in case["steps"][key]):
+            raise ValueError(f'Step {key}: use an empty answer to acknowledge this instruction.')
+    if "expect" in data:
+        case["expect"] = _mock_expectation(data["expect"])
+    # Reject lone surrogate escapes before displaying any values or producing a trace.
+    json.dumps(case, ensure_ascii=False).encode("utf-8")
+    return case
+
+
+class MockEvent(TypedDict):
+    step: str
+    inputs: dict[str, str]
+    previous: NotRequired[str]
+    stdout: NotRequired[str]
+    answer: NotRequired[str]
+    stdin: NotRequired[str]
+    check: NotRequired[bool]
+    error: NotRequired[str]
+    retry: NotRequired[bool]
+
+
+class MockReport(TypedDict):
+    passed: bool
+    actual: MockOutcome
+    trace: list[MockEvent]
+    different_call: NotRequired[int]
+
+
+@dataclass(frozen=True, slots=True)
+class MockRequest:
+    plan: Plan
+    case: MockCase
+
+
+@dataclass(frozen=True, slots=True)
+class _Blocked:
+    stage: str
+    reason: str
+    event: MockEvent
+
+
+@dataclass(frozen=True, slots=True)
+class _Accepted:
+    state: State
+    text: str
+    event: MockEvent
+
+
+class RunMockUseCase:
+    def Execute(self, request: MockRequest) -> Result[MockReport]:
+        # Simulate the complete path using only supplied values and in-memory progress.
+        try:
+            trace = self._replay(request.plan, request.case)
+        except ValueError as error:
+            return Failure(str(error))
+
+        # A blocked attempt can be the expected outcome of a failure test.
+        report = self._compare(trace, request.case.get("expect"))
+        return Success(report)
+
+    def _compare(self, trace: "_Replay", expected: MockOutcome | None) -> MockReport:
+        actual = trace.actual
+        report: MockReport = {"passed": actual["blocked"] is None, "actual": actual, "trace": trace.events}
+        if expected is None:
+            return report
+
+        report["passed"] = (expected["path"] == actual["path"] and expected["stdout"] == actual["stdout"]
+                            and expected["blocked"] == actual["blocked"])
+        if not report["passed"] or "calls" not in expected:
+            return report
+        for visit, (wanted, received) in enumerate(zip(expected["calls"], actual["calls"]), 1):
+            if wanted == received:
+                continue
+            report["passed"] = False
+            report["different_call"] = visit
+            break
+        return report
+
+    def _replay(self, plan: Plan, case: MockCase) -> "_Replay":
+        state: State = {"plan": plan.identity, "index": 0, "values": case["inputs"]}
+        counts: dict[str, int] = {}
+        events: list[MockEvent] = []
+        previous = ""
+        remaining = MAX_TRACE_BYTES
+        budget = max(MAX_AUTO_STEPS, len(plan.steps)) + sum(len(items) - 1 for items in case["steps"].values())
+        while state["index"] < len(plan.steps):
+            if len(events) >= budget:
+                raise ValueError("Mock step limit reached. Add a response that exits the repeated route.")
+            step = plan.steps[state["index"]]
+            items = case["steps"][step.key]
+            visit = counts.get(step.key, 0)
+            counts[step.key] = visit + 1
+            reply = items[min(visit, len(items) - 1)]
+            result = self._attempt(plan, state, reply, previous)
+            event = result.event
+            if isinstance(result, _Blocked):
+                event["error"] = result.reason
+                event["retry"] = visit + 1 < len(items)
+            events.append(event)
+            remaining -= len(json.dumps(event))
+            if remaining < 0:
+                raise ValueError("Mock trace exceeds 4 MiB. Shorten sample values or use fewer passes.")
+            if event.get("retry"):
+                continue
+            if isinstance(result, _Blocked):
+                return _replay_result(events, result.stage)
+            previous = result.text if _needs_previous(plan, state["index"]) else ""
+            state = result.state
+        return _replay_result(events, None)
+
+    def _attempt(
+        self, plan: Plan, state: State, reply: MockReply, previous: str,
+    ) -> _Accepted | _Blocked:
+        index = state["index"]
+        step = plan.steps[index]
+        link = plan.links[index]
+        arguments = _bound_inputs(step, state["values"])
+        event: MockEvent = {"step": step.key, "inputs": dict(zip(step.inputs, arguments))}
+        if previous:
+            event["previous"] = previous
+        if "error" in reply:
+            return _Blocked("script", reply["error"], event)
+
+        if "stdout" in reply:
+            event["stdout"] = reply["stdout"]
+            output = _script_output(reply["stdout"].encode("utf-8"), step, _terminal_output(plan, index))
+        else:
+            event["answer"] = reply["answer"] if _answer_name(plan, index) else ""
+            output = Success(StepOutput(event["answer"], None))
+        if isinstance(output, Failure):
+            return _Blocked("output", output.reason, event)
+
+        text = output.value.text
+        if _answer_name(plan, index) and not text.strip():
+            return _Blocked("output", "Supply the requested model answer.", event)
+        missing = _require_output(step, text)
+        if missing is not None:
+            return _Blocked("output", missing.reason, event)
+        if step.verify is not None:
+            event["stdin"] = text
+            event["check"] = reply["check"]
+        if event.get("check") is False:
+            return _Blocked("check", "Mock check rejected the result.", event)
+
+        advanced = _advance_state(state, step.output, text, link)
+        if isinstance(advanced, Failure):
+            return _Blocked("route", advanced.reason, event)
+        return _Accepted(advanced.value, text, event)
+
+
+@dataclass(frozen=True, slots=True)
+class _Replay:
+    events: list[MockEvent]
+    actual: MockOutcome
+
+
+def _replay_result(events: list[MockEvent], blocked: str | None) -> _Replay:
+    path = [event["step"] for event in events]
+    stdout = events[-1].get("stdout") if blocked is None else None
+    calls: list[MockCall] = []
+    for event in events:
+        call: MockCall = {"inputs": [[name, value] for name, value in event["inputs"].items()]}
+        if "previous" in event:
+            call["previous"] = event["previous"]
+        if "stdin" in event:
+            call["stdin"] = event["stdin"]
+        calls.append(call)
+    return _Replay(events, {"path": path, "stdout": stdout, "blocked": blocked, "calls": calls})
 
 
 def _history() -> Path:
@@ -922,6 +1299,8 @@ class Arguments(argparse.Namespace):
     directory: Path | None
     clear: bool
     values: list[str]
+    template: bool
+    case: Path | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -934,6 +1313,7 @@ class RunSkillCommand:
     start_run: StartRunUseCase
     resume_run: ResumeRunUseCase
     advance_step_orchestrator: AdvanceStepOrchestrator
+    run_mock: RunMockUseCase
 
     def run(self, argv: list[str]) -> int:
         try:
@@ -952,8 +1332,9 @@ class RunSkillCommand:
         advance_step_orchestrator = AdvanceStepOrchestrator(
             ExecuteStepUseCase(), VerifyStepUseCase(), SaveProgressUseCase()
         )
-        return cls(ListRunsUseCase(), CleanRunUseCase(), CancelRunUseCase(), ReadPlanUseCase(), ConfigurePathsUseCase(), StartRunUseCase(), ResumeRunUseCase(),
-                   advance_step_orchestrator)
+        return cls(ListRunsUseCase(), CleanRunUseCase(), CancelRunUseCase(), ReadPlanUseCase(),
+                   ConfigurePathsUseCase(), StartRunUseCase(), ResumeRunUseCase(),
+                   advance_step_orchestrator, RunMockUseCase())
 
     def _redirected_text(self) -> None:
         # A Windows pipe can default to a legacy code page even for Unicode paths
@@ -973,6 +1354,9 @@ class RunSkillCommand:
         config = commands.add_parser("config", help="Show or save local input paths for this skill folder.")
         config.add_argument("--clear", action="store_true", help="Forget this folder's saved paths.")
         config.add_argument("values", nargs="*", metavar="name=path")
+        mock = commands.add_parser("mock", help="Test offline with sample values. No skill code runs.")
+        mock.add_argument("--template", action="store_true", help="Write a new mock JSON file or print it to stdout.")
+        mock.add_argument("case", type=Path, nargs="?", metavar="FILE", help="Mock JSON file to create or replay.")
         start = commands.add_parser("start")
         start.add_argument("--directory", type=Path)
         start.add_argument("values", nargs="*")
@@ -981,7 +1365,7 @@ class RunSkillCommand:
         follow.add_argument("values", nargs="*")
         return parser.parse_args(argv, namespace=Arguments())
 
-    def _dispatch(self, args: Arguments) -> Result[str | bytes]:
+    def _dispatch(self, args: Arguments) -> Result[str | bytes | MockReport]:
         if args.action == "history":
             return self._list_runs()
 
@@ -1002,9 +1386,31 @@ class RunSkillCommand:
             return self._configure(plan.value, args)
 
         try:
+            if args.action == "mock":
+                return self._mock(plan.value, args)
             return self._run_locked(plan.value, args)
         except (OSError, ValueError) as error:
             return Failure(str(error))
+
+    def _mock(self, plan: Plan, args: Arguments) -> Result[str | MockReport]:
+        if args.template:
+            return self._write_template(plan, args.case)
+        if args.case is None:
+            return Failure("Provide a mock JSON file or use mock --template FILE to create one.")
+
+        with args.case.open("rb") as source:
+            case = read_mock(plan, source.read(MAX_MOCK_BYTES + 1))
+        request = MockRequest(plan, case)
+        # Replay in memory without opening a live run or consulting the profile.
+        return self.run_mock.Execute(request)
+
+    def _write_template(self, plan: Plan, file: Path | None) -> Result[str]:
+        contents = json.dumps(mock_template(plan), ensure_ascii=False, indent=2)
+        if file is None:
+            return Success(contents)
+        with file.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(contents + "\n")
+        return Success(f"Created {file}. Edit the sample values, then run mock with this file.")
 
     def _list_runs(self) -> Result[str]:
         # List local runs even after a plan change.
@@ -1090,7 +1496,7 @@ class RunSkillCommand:
                 return self._pending(plan, state, "Automatic step limit reached. Resume with next.", run.file.parent)
             budget -= 1
             link = plan.links[index]
-            final = not link.choices and link.following == len(plan.steps)
+            final = _terminal_output(plan, index)
             request = AdvanceStepRequest(run.file, state, step, answer, final, link)
             # Advance one dependent step before choosing what to show next
             completed = self.advance_step_orchestrator.Orchestrate(request)
@@ -1137,7 +1543,7 @@ class RunSkillCommand:
         hint = f"\nOptional corrections on next: {arguments}" if arguments else ""
         return Failure(f"{plan.steps[index].name} — {reason}{hint}\nRun directory: {directory}")
 
-    def _report(self, result: Result[str | bytes]) -> int:
+    def _report(self, result: Result[str | bytes | MockReport]) -> int:
         if isinstance(result, Failure):
             print(f"BLOCKED: {result.reason}", file=sys.stderr)
             return 1
@@ -1146,6 +1552,10 @@ class RunSkillCommand:
             sys.stdout.buffer.write(result.value)
             sys.stdout.buffer.flush()
             return 0
+
+        if isinstance(result.value, dict):
+            print(json.dumps(result.value, ensure_ascii=False, indent=2), flush=True)
+            return 0 if result.value["passed"] else 1
 
         print(result.value, flush=True)
         return 0

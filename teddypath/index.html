@@ -24,6 +24,7 @@
   <div id="editor-actions" class="row">
     <span id="save-state" role="status"></span>
     <button id="history" data-icon="history" title="Version history" aria-label="Version history"><span>History</span></button>
+    <button id="test-offline" data-icon="flask" title="Test offline with mock responses" aria-label="Test offline" aria-haspopup="dialog"><span>Test offline</span></button>
     <button class="secondary" data-icon="eye" id="preview">Preview</button>
     <div class="split">
       <button class="primary" data-icon="save" id="save" title="Save skill (Ctrl+S)">Save skill</button>
@@ -266,6 +267,35 @@
   </article>
 </main>
 
+<dialog id="mock-dialog" aria-labelledby="mock-heading" aria-describedby="mock-intro">
+  <header class="row">
+    <h2 class="grow" id="mock-heading">Test offline</h2>
+    <button id="mock-load" class="secondary small" data-icon="import">Open JSON</button>
+    <button id="mock-save" class="secondary small" data-icon="export">Save JSON</button>
+    <button class="square" data-icon="close" data-dismiss aria-label="Close offline test"></button>
+    <input id="mock-file" type="file" accept=".json,application/json" hidden>
+  </header>
+  <p id="mock-intro">Try sample inputs and responses. TeddyPath runs no skill scripts, checks or model calls.</p>
+  <div class="mock-body">
+    <section id="mock-setup" aria-label="Mock responses">
+      <div class="row split-row">
+        <h3>Sample data</h3>
+        <button id="mock-reset" class="link">Reset samples</button>
+      </div>
+      <div id="mock-inputs"></div>
+      <div id="mock-steps"></div>
+    </section>
+    <section id="mock-results" aria-label="Test results" tabindex="0">
+      <div id="mock-expectation"></div>
+      <div id="mock-status" role="status"></div>
+      <div id="mock-trace"></div>
+    </section>
+  </div>
+  <footer class="row">
+    <span id="mock-note" class="hint grow" role="status">Save JSON to reuse these mocks. They stay out of the skill.</span>
+    <button id="mock-run" class="primary" data-icon="play">Run test</button>
+  </footer>
+</dialog>
 <dialog id="files-dialog" aria-label="Skill files">
   <aside id="file-list" aria-label="Skill files">
     <h2 class="row">Files <span id="file-count"></span></h2>

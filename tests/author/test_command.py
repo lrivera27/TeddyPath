@@ -184,6 +184,27 @@ class AuthorTests(unittest.TestCase):
         self.assertEqual(script.read_text(encoding="utf-8"), "# external edit")
         self.assertEqual(len(Library(self.profile).skills[0]["steps"]), 2)
 
+    def test_worktree_example_replays_offline_without_git_or_a_repository(self) -> None:
+        # Arrange
+        example = ROOT / "examples" / "worktree"
+        self.sut("configure", str(self.folder))
+        self.sut("create", "Start task", "--draft", "--script", str(example / "prepare.py"),
+                 "--verify", str(example / "verify.py"), "--input", "repo", "--input", "branch",
+                 "--input", "worktrees", "--output", "worktree")
+        self.sut("append", "Start task", "--step", "Inspect the requested change in this worktree.",
+                 "--input", "worktree")
+        sut = self.folder / "start-task" / "scripts" / "run.py"
+        command = [sys.executable, "-I", "-S", "-B", str(sut), "mock", str(example / "offline.mock.json")]
+
+        # Act
+        result = subprocess.run(command, capture_output=True, env=self._env, cwd=self.base, timeout=15)
+
+        # Assert
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["passed"])
+        self.assertFalse((self.base / "sample-trees").exists())
+        self.assertFalse((self.profile / "runs").exists())
+
     def test_script_check_gates_disclosure_and_retries_in_place(self) -> None:
         # Arrange
         self.sut("configure", str(self.folder))
