@@ -1020,33 +1020,57 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { if (e.key === ' ') releaseSpace() })
 window.addEventListener('blur', releaseSpace)
 
-const LIBRARY_REFRESH_MS = 1000
-const BOARD_REFRESH_MS = 3500
+const REFRESH_MS = 1000
 let refreshing = false
+let conflictingRevision = null
+
+function refreshBoard(data) {
+  if (state.mode !== 'edit' || data.mode !== 'edit') return openSkill(data)
+  const stepId = current()?.stepId
+  const index = stepId ? data.steps.findIndex(step => step.id === stepId) :
+    selected < data.steps.length ? selected : -1
+  const collapsed = id('inspector').hidden
+  const inspector = document.querySelector('.inspector-body')
+  const scroll = inspector.scrollTop
+  const {x, y, zoom, fitted, pan} = board
+  openSkill(data, index)
+  if (collapsed) id('collapse').click()
+  inspector.scrollTop = scroll
+  board.tool(pan)
+  if (!fitted) {
+    Object.assign(board, {x, y, zoom, fitted})
+    board.transform()
+  }
+}
+
+function refreshPaused() {
+  return busy || pendingLayout || board.gesture || document.hidden || document.querySelector('dialog[open]')
+}
 
 async function refresh() {
-  if (refreshing || !library || busy || pendingLayout || (state && !state.id) || document.hidden || document.querySelector('dialog[open]')) return
+  if (refreshing || !library || (state && !state.id) || refreshPaused()) return
+  if (dirty && state?.revision === conflictingRevision) return
   const previous = state, revision = previous?.revision, folder = project, listing = library
   refreshing = true
   try {
     const data = previous ? await send('inspect', {id:previous.id, since:revision}) : await browse(folder)
-    if (busy || pendingLayout || state !== previous || state?.revision !== revision || folder !== project ||
-        library !== listing || document.hidden || document.querySelector('dialog[open]')) return
+    if (refreshPaused() || state !== previous || state?.revision !== revision ||
+        folder !== project || library !== listing) return
     if (!previous) {
       if (JSON.stringify(data) !== JSON.stringify(library)) renderLibrary(data)
       return
     }
     if (data.revision === state.revision) return
-    if (dirty) return notify('This skill changed in another window. Copy your edits before reloading.', true)
-    openSkill(data)
+    if (dirty) {
+      conflictingRevision = revision
+      return notify('This skill changed in another window. Copy your edits before reloading.', true)
+    }
+    refreshBoard(data)
   } catch (error) {
     if (state === previous && library === listing) notify(error.message, true)
   } finally {
     refreshing = false
   }
-}
-function refreshLibrary() {
-  if (document.body.dataset.page === 'library') return refresh()
 }
 window.addEventListener('beforeunload', e => {
   if (dirty || pendingLayout || editingCode()) {
@@ -1055,9 +1079,8 @@ window.addEventListener('beforeunload', e => {
   }
 })
 window.addEventListener('pagehide', () => api('/close', {}, true).catch(() => {}))
-window.addEventListener('focus', refreshLibrary)
-document.addEventListener('visibilitychange', refreshLibrary)
-setInterval(refreshLibrary, LIBRARY_REFRESH_MS)
-setInterval(() => { if (state) refresh() }, BOARD_REFRESH_MS)
+window.addEventListener('focus', refresh)
+document.addEventListener('visibilitychange', refresh)
+setInterval(refresh, REFRESH_MS)
 setInterval(() => api('/alive').catch(() => {}), 30000)
 perform(initialize)

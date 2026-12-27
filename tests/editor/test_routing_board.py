@@ -66,6 +66,33 @@ window.addEventListener('load', () => {
 """
 
 
+REFRESH_FIXTURE: Final = b"""
+<script>
+const initial = {id:'demo', mode:'edit', revision:'v1', name:'Review', description:'',
+                 steps:[{id:'review',instruction:'Original'}]}
+const changed = {...initial, revision:'v2', steps:['Prepare', {id:'review',instruction:'Updated'}]}
+window.fetch = async path => ({ok:true, json:async () => {
+  if (path === '/location') return {saved:'folder:local'}
+  if (path === '/skill/inspect') return structuredClone(changed)
+  if (path === '/plan') return {files:[],inputs:[],format:'Guided workflow'}
+  return {root:'local',items:[],external:[],state:'offline'}
+}})
+window.addEventListener('error', e => { document.title = e.message })
+window.addEventListener('load', () => {
+  openSkill(initial, 0)
+  board.scale(1.25)
+  if (location.search === '?dirty') {
+    id('instruction').value = 'Local'
+    id('instruction').dispatchEvent(new Event('input'))
+  }
+  setTimeout(() => {
+    document.title = [id('instruction').value, selected, board.zoom, id('message').hidden].join('|')
+  }, 1600)
+})
+</script>
+"""
+
+
 class RoutingBoardTests(unittest.TestCase):
     def _page(self, fixture: bytes) -> tuple[str, Path]:
         browser = next(_browsers(), None)
@@ -98,15 +125,35 @@ class RoutingBoardTests(unittest.TestCase):
         # Assert
         self.assertEqual(title, "true|review|1|review")
 
+    def test_open_editor_follows_the_selected_step_after_a_remote_reorder(self) -> None:
+        # Arrange
+        browser, sut = self._page(REFRESH_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut)
+
+        # Assert
+        self.assertEqual(title, "Updated|1|1.25|true")
+
+    def test_unsaved_edits_survive_an_external_save_with_a_warning(self) -> None:
+        # Arrange
+        browser, sut = self._page(REFRESH_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?dirty")
+
+        # Assert
+        self.assertEqual(title, "Local|0|1.25|false")
+
     def _require_browser(self, browser: Path | None) -> None:
         if browser is None:
             self.skipTest("Requires an installed Edge or Chrome browser.")
 
-    def _open(self, browser: str, page: Path) -> str:
+    def _open(self, browser: str, page: Path, query: str = "") -> str:
         args = [browser, "--headless", "--dump-dom", "--no-first-run", "--disable-extensions",
                 "--disable-background-networking", "--disable-component-update", "--disable-sync",
                 "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND", "--virtual-time-budget=2200",
-                f"--user-data-dir={page.parent / 'profile'}", page.as_uri()]
+                f"--user-data-dir={page.parent / 'profile'}", page.as_uri() + query]
         result = subprocess.run(args, cwd=page.parent, capture_output=True, check=True, timeout=25)
         title = re.search(r"<title>(.*?)</title>", result.stdout.decode("utf-8"))
         if title is None:

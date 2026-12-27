@@ -107,6 +107,8 @@ class Library:
         if action == "create":
             return self._create(selected, data)
 
+        if action == "inspect":
+            self._refresh_drafts()
         current = self._find(selected.project, data.get("id"))
         if action == "inspect" and data.get("since") == current["revision"]:
             return {"revision": current["revision"]}

@@ -100,6 +100,18 @@ class SessionTests(LocalLibrary):
         self.assertTrue(items[0]["installed"])
         self.assertEqual(self.sut.change("inspect", created)["steps"], self.data["steps"])
 
+    def test_open_board_sees_another_session_save_without_browsing_first(self) -> None:
+        # Arrange
+        opened = self.sut.change("create", self.data)
+        updated = Library(self.profile).change("save", dict(opened, steps=["New instruction"]))
+
+        # Act
+        current = self.sut.change("inspect", dict(opened, since=opened["revision"]))
+
+        # Assert
+        self.assertEqual(current["revision"], updated["revision"])
+        self.assertEqual(current["steps"], ["New instruction"])
+
     def test_standalone_copy_appears_once_the_last_required_file_arrives(self) -> None:
         # Arrange
         self.sut.change("create", self.data)
