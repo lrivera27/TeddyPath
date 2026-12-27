@@ -31,7 +31,7 @@ function arrangement(count, pitch) {
   })
 }
 
-function branchArrangement(targets, pitch) {
+function branchColumns(targets) {
   // Keep route order within each column. A retry points to an ancestor and
   // must not push that ancestor into a later column.
   const visited = new Set(), active = new Set(), finished = []
@@ -55,6 +55,11 @@ function branchArrangement(targets, pitch) {
   for (const i of finished.reverse()) {
     for (const target of forward[i]) depth[target] = Math.max(depth[target], depth[i] + 1)
   }
+  return {depth, visited}
+}
+
+function branchArrangement(targets, pitch) {
+  const {depth, visited} = branchColumns(targets)
   const columns = []
   for (const i of visited) (columns[depth[i]] ??= []).push(i)
   const height = Math.max(...columns.map(column => column.length))
@@ -138,28 +143,44 @@ function detour(a, b, start, end, curved) {
 
 // Long jumps and retries use the space outside the occupied rows. Keep
 // corners tight so the curves stay in the gaps between columns.
-function outsidePath(x, y, u, v, span, straight) {
+function outsidePath(x, y, u, v, span, straight, topExit, topEntry) {
   // Separate retries above the flow from forward shortcuts below it.
   const row = u < x ? Math.min(...span.map(p => p.y)) - 28 :
     Math.max(...span.map(p => p.y)) + CARD.height + 28
-  const exit = x + 28, entry = u - 22
-  const corners = [[exit,y],[exit,row],[entry,row],[entry,v]]
+  // A card above a retry may have been dragged past the original column edge.
+  const right = u < x ? Math.max(x, ...span.filter(p => p.y < y).map(p => p.x + CARD.width)) : x
+  const left = u < x ? Math.min(u, ...span.filter(p => p.y < v).map(p => p.x - 6)) : u
+  const exit = topExit ? x : right + 28, entry = topEntry ? u : left - 22
+  const corners = [[exit,row],[entry,row]]
+  if (!topExit) corners.unshift([exit,y])
+  if (!topEntry) corners.push([entry,v])
   if (straight) return ' L' + [...corners,[u,v]]
   const route = [[x,y], ...corners, [u,v]]
   const toward = (p,q) => p.map((n,i) => n + 12 * Math.sign(q[i]-n))
   return corners.map((p,i) => ' L' + toward(p,route[i]) + ' Q' + [p,toward(p,route[i+2])]).join('') + ' L' + [u,v]
 }
 
-function flowLink(from, to, style, active, columns) {
+function columnTop(card, points) {
+  return !points.some(p => Math.abs(p.x - card.x) < CARD.width / 2 && p.y < card.y)
+}
+
+function flowLink(from, to, style, active, points, columnChange) {
   const group = svg('g', {class: active ? 'active' : ''})
   if (style === 'hidden') return group
   const a = from.point, b = to.point
   const dx = b.x - a.x, dy = b.y - a.y
   const horizontal = Math.abs(dx / CARD.width) >= Math.abs(dy / CARD.height)
-  const layered = columns && dx !== 0 && !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
+  // Use the arranged ports while these two cards still have a gap in the expected direction.
+  const layered = dx * Math.sign(columnChange) > CARD.width + 6 &&
+    !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
   const auto = layered ? sides.right : horizontal ? [Math.sign(dx) || 1,0] : [0,Math.sign(dy)]
-  const [sx,sy] = sides[from.connectors.outgoing] || auto
-  const [tx,ty] = sides[to.connectors.incoming] || auto.map(v => -v)
+  // A retry can go directly over the flow unless another branch is stacked above its port.
+  const retry = layered && dx < 0
+  const topExit = retry && columnTop(a, points)
+  const topEntry = retry && columnTop(b, points)
+  if (retry) group.classList.add('retry')
+  const [sx,sy] = topExit ? sides.top : sides[from.connectors.outgoing] || auto
+  const [tx,ty] = topEntry ? sides.top : sides[to.connectors.incoming] || auto.map(v => -v)
   const x = a.x + (1 + sx) * CARD.width / 2
   const y = a.y + (1 + sy) * CARD.height / 2
   const u = b.x + (1 + tx) * CARD.width / 2 + 6 * tx
@@ -171,9 +192,10 @@ function flowLink(from, to, style, active, columns) {
   const straight = style === 'straight'
   if (straight) group.classList.add('straight')
   const blocked = (u-x)*sx + (v-y)*sy <= 0 || (x-u)*tx + (y-v)*ty <= 0
-  if (layered && (dx < 0 || columns.some(p => p.x > a.x && p.x < b.x))) {
-    const span = columns.filter(p => p.x >= Math.min(a.x,b.x) && p.x <= Math.max(a.x,b.x))
-    path = start + outsidePath(x,y,u,v,span,straight)
+  if (layered && (retry || columnChange > 1)) {
+    const span = points.filter(p => p.x + CARD.width > Math.min(a.x,b.x) &&
+      p.x < Math.max(a.x,b.x) + CARD.width)
+    path = start + outsidePath(x,y,u,v,span,straight,topExit,topEntry)
   } else if (blocked) {
     const route = detour(a,b,[x+sx*24,y+sy*24],[u+tx*18,v+ty*18],!straight)
     path = start + route + (straight ? ' L' : '') + [u,v]
@@ -360,17 +382,20 @@ class Board {
     button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
 
-  link(i, target, columns) {
+  link(i, target, points, columnChange) {
     const style = this.steps[i].connectors.line || this.style
-    return flowLink(this.steps[i], this.steps[target], style, i === this.selected || target === this.selected, columns)
+    return flowLink(this.steps[i], this.steps[target], style, i === this.selected || target === this.selected,
+                    points, columnChange)
   }
 
   lines() {
     const links = []
     const targets = destinationsFor(this.steps)
-    const columns = !this.custom && !isSequence(targets) ? this.steps.map(step => step.point) : null
+    // Dragging changes coordinates, not which edges are retries or shortcuts.
+    const depth = isSequence(targets) ? null : branchColumns(targets).depth
+    const points = this.steps.map(step => step.point)
     targets.forEach((next, i) => {
-      for (const target of next) links.push(this.link(i, target, columns))
+      for (const target of next) links.push(this.link(i, target, points, depth ? depth[target] - depth[i] : 0))
     })
     id('flow').replaceChildren(...links)
   }

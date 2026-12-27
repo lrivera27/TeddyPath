@@ -58,12 +58,29 @@ window.addEventListener('load', () => {
     {id:'done', instruction:'Finish', next_step:'END'},
     {id:'left', script:'print(2)', routes:{ok:'done', retry:'ask'}}
   ]
+  if (location.search === '?stacked') steps[0].routes = {no:'right', yes:'left', skip:'done', stop:'END'}
   openSkill({mode:'edit', name:'Arrange', description:'', snap:true, steps,
              layout:steps.map(() => ({x:0,y:0}))}, 1)
   const before = JSON.stringify(definition())
   id('arrange').click()
+  if (location.search === '?stacked') {
+    const upper = layoutData().layout[1]
+    board.position(1, {x:upper.x + 44, y:upper.y})
+  }
   const [ask, right, done, left] = layoutData().layout
-  if (location.search === '?links' || location.search === '?straight') {
+  if (location.search === '?move') {
+    const paths = () => Array.from(id('flow').children, group => group.firstChild.getAttribute('d'))
+    const beforeMove = paths()
+    id('cards').children[1].dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft', bubbles:true}))
+    const moved = paths()
+    const layout = layoutData()
+    openSkill({mode:'edit', name:'Arrange', description:'', steps, ...layout}, 1)
+    document.title = [layout.layout[1].x < right.x, moved[1] !== beforeMove[1],
+                      moved[0] === beforeMove[0], moved[5] === beforeMove[5],
+                      JSON.stringify(paths()) === JSON.stringify(moved)].join('|')
+    return
+  }
+  if (location.search) {
     if (location.search === '?straight') {
       id('lines').value = 'straight'
       id('lines').dispatchEvent(new Event('change'))
@@ -78,8 +95,14 @@ window.addEventListener('load', () => {
       return true
     }
     const skip = paths[2].getBBox(), retry = paths[5].getBBox()
+    if (location.search === '?stacked') {
+      document.title = [clear(paths[5]), retry.x === ask.x + CARD.width / 2,
+                        retry.x + retry.width > right.x + CARD.width, retry.y < right.y].join('|')
+      return
+    }
     document.title = [paths.length, paths.every(clear), skip.y + skip.height > right.y + CARD.height,
-                      retry.y < left.y].join('|')
+                      retry.y < left.y, retry.x === ask.x + CARD.width / 2,
+                      retry.x + retry.width === left.x + CARD.width / 2].join('|')
     return
   }
   const first = JSON.stringify(layoutData())
@@ -200,6 +223,16 @@ class RoutingBoardTests(unittest.TestCase):
         # Assert
         self.assertEqual(title, "true|true|true|true|true|true|true|1")
 
+    def test_moving_one_branch_preserves_other_routes_even_after_reopening(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?move")
+
+        # Assert
+        self.assertEqual(title, "true|true|true|true|true")
+
     def test_arrange_keeps_skip_and_retry_lines_outside_cards(self) -> None:
         # Arrange
         browser, sut = self._page(ARRANGE_FIXTURE)
@@ -208,7 +241,17 @@ class RoutingBoardTests(unittest.TestCase):
         title = self._open(browser, sut, "?links")
 
         # Assert
-        self.assertEqual(title, "6|true|true|true")
+        self.assertEqual(title, "6|true|true|true|true|true")
+
+    def test_retry_from_a_lower_branch_clears_the_upper_card_and_returns_to_the_top(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?stacked")
+
+        # Assert
+        self.assertEqual(title, "true|true|true|true")
 
     def test_straight_lines_separate_retries_from_forward_shortcuts(self) -> None:
         # Arrange
@@ -218,7 +261,7 @@ class RoutingBoardTests(unittest.TestCase):
         title = self._open(browser, sut, "?straight")
 
         # Assert
-        self.assertEqual(title, "6|true|true|true")
+        self.assertEqual(title, "6|true|true|true|true|true")
 
     def test_library_discovers_new_copies_and_preserves_search(self) -> None:
         # Arrange

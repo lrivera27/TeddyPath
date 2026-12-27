@@ -185,6 +185,7 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 #flow path { stroke:var(--wire); stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round }
 #flow circle { stroke:var(--wire); fill:var(--surface); stroke-width:2 }
 #flow .active :is(path,circle) { stroke:var(--accent) }
+#flow .retry path:first-child { stroke-dasharray:9 6 }
 #viewport.hand .card { cursor:grab }
 #viewport.moving,#viewport.moving .card { cursor:grabbing }
 .floating { position:absolute; z-index:2; border:1px solid var(--line); background:var(--surface); border-radius:12px; box-shadow:var(--shadow) }
