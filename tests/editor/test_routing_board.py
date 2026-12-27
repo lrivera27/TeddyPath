@@ -83,7 +83,20 @@ window.addEventListener('load', () => {
     }
     const first = animations()
     const timing = first.map(a => a.effect.getTiming())
-    const ordered = timing[0].duration === timing[3].delay && timing[1].delay === timing[0].delay
+    const period = timing[0].duration
+    const ordered = timing[0].delay-timing[3].delay === period/2 && timing[1].delay === timing[0].delay
+    const continuous = first.every(animation => {
+      const line = animation.effect.target
+      const spacing = getComputedStyle(line).strokeDasharray.split(',').map(parseFloat).reduce((a,b) => a+b)
+      function offset(time) {
+        animation.pause()
+        animation.currentTime = time
+        return parseFloat(getComputedStyle(line).strokeDashoffset)
+      }
+      const start = offset(0), middle = offset(period/2), next = offset(period)
+      return spacing > 0 && Math.abs(Math.abs(start-middle)-spacing/2) < .1 &&
+             Math.abs(start-next) < .1 && animation.effect.getTiming().iterations === Infinity
+    })
     click(2)
     const replay = animations().every(a => !first.includes(a))
     click(0)
@@ -91,7 +104,7 @@ window.addEventListener('load', () => {
     click(3)
     const branch = traced()
     id('details').click()
-    document.title = [join,first.length,ordered,replay,retry,branch,animations().length,traced()].join('|')
+    document.title = [join,first.length,ordered,continuous,replay,retry,branch,animations().length,traced()].join('|')
     return
   }
   if (location.search === '?move') {
@@ -252,7 +265,7 @@ class RoutingBoardTests(unittest.TestCase):
         # Assert
         self.assertEqual(title, "true|true|true|true|true|true|true|1")
 
-    def test_click_traces_incoming_paths_in_order_and_replays_without_cycling(self) -> None:
+    def test_click_keeps_incoming_paths_in_motion_until_selection_changes(self) -> None:
         # Arrange
         browser, sut = self._page(ARRANGE_FIXTURE)
 
@@ -260,7 +273,7 @@ class RoutingBoardTests(unittest.TestCase):
         title = self._open(browser, sut, "?trace")
 
         # Assert
-        self.assertEqual(title, "111110|5|true|true|000001|100000|0|000000")
+        self.assertEqual(title, "111110|5|true|true|true|000001|100000|0|000000")
 
     def test_reduced_motion_highlights_the_same_paths_without_animation(self) -> None:
         # Arrange

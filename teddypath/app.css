@@ -190,13 +190,13 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 #flow .traced path { stroke-width:calc(var(--wire-width,2) * 1.45) }
 #flow .traced .trace {
   stroke:var(--green); stroke-width:calc(var(--wire-width,2) * 2.6);
-  stroke-dasharray:1; animation:trace-link linear backwards;
+  animation:trace-link linear infinite;
 }
 @keyframes trace-link {
-  from { stroke-dashoffset:1; opacity:0 }
-  5% { opacity:1 }
-  to { stroke-dashoffset:0; opacity:1 }
+  from { stroke-dashoffset:var(--pulse-start) }
+  to { stroke-dashoffset:var(--pulse-end) }
 }
+@media (prefers-reduced-motion:reduce) { #flow .traced .trace { display:none } }
 #flow .retry path:first-child { stroke-dasharray:12 8 }
 #viewport.hand .card { cursor:grab }
 #viewport.moving,#viewport.moving .card { cursor:grabbing }

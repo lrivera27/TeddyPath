@@ -249,28 +249,47 @@ function outsidePath(x, y, u, v, {exit,entry,row}, straight) {
   return corners.map((p,i) => ' L' + toward(p,route[i]) + ' Q' + [p,toward(p,route[i+2])]).join('') + ' L' + [u,v]
 }
 
+const TRACE_PERIOD_MS = 1400
+const TRACE_SPACING_PX = 360
+
 // Walk incoming links once. A retry into the selection is a possible arrival,
 // but following it backwards through the cycle would light up downstream steps.
-function traceIncoming(edges, depth, selected, replay) {
+function traceIncoming(edges, depth, selected, elapsed) {
   const incoming = depth.map(() => [])
   for (const edge of edges) {
     if (edge.style !== 'hidden') incoming[edge.target].push(edge)
   }
   const visited = new Set([selected])
-  const stages = Math.max(1,depth[selected])
-  const duration = clamp(stages*420, 700, 3200)
   for (const step of visited) {
     for (const edge of incoming[step]) {
       const retry = depth[edge.source] >= depth[step]
       if (retry && step !== selected) continue
       if (!retry) visited.add(edge.source)
       edge.traced = true
-      if (!replay) continue
-      const start = retry ? 0 : depth[edge.source]/stages
-      const end = retry ? 1 : depth[step]/stages
-      edge.motion = {delay:start*duration, duration:(end-start)*duration}
+      if (elapsed === null) continue
+      const start = retry ? Math.max(0,depth[step]-1) : depth[edge.source]
+      // Start every link immediately, including distant links on a long workflow.
+      const phase = (start%2)*TRACE_PERIOD_MS/2
+      edge.motion = {delay:-phase-elapsed, span:depth[step]-start || 1}
     }
   }
+}
+
+function movingTrace(path, motion) {
+  const line = svg('path', {d:path, class:'trace'})
+  // Each card advances the pulse by half a cycle. Add only whole cycles on
+  // longer links so different branches still reach their join together.
+  const length = line.getTotalLength()
+  const phase = motion.span%2 ? .5 : 1
+  const cycles = phase + Math.max(0,Math.round(length/TRACE_SPACING_PX-phase))
+  const spacing = length/cycles
+  const pulse = spacing*(cycles === .5 ? .5 : .32)
+  line.style.strokeDasharray = [pulse,spacing-pulse].join(' ')
+  line.style.setProperty('--pulse-start',pulse)
+  line.style.setProperty('--pulse-end',pulse-spacing)
+  line.style.animationDelay = motion.delay + 'ms'
+  line.style.animationDuration = TRACE_PERIOD_MS + 'ms'
+  return line
 }
 
 function flowLink({from, to, style, traced, motion, layered, route, exit, entry}) {
@@ -307,13 +326,7 @@ function flowLink({from, to, style, traced, motion, layered, route, exit, entry}
   }
   const arrow = 'M' + [u+ax*7-ay*5,v+ay*7+ax*5] + ' L' + [u,v,u+ax*7+ay*5,v+ay*7-ax*5]
   group.append(svg('path', {d:path}), svg('circle', {cx:x, cy:y, r:4}), svg('path', {d:arrow}))
-  if (motion) {
-    const line = svg('path', {d:path, pathLength:1, class:'trace'})
-    line.style.animationDelay = motion.delay + 'ms'
-    line.style.animationDuration = motion.duration + 'ms'
-    line.onanimationend = () => line.remove()
-    group.append(line)
-  }
+  if (motion) group.append(movingTrace(path,motion))
   return group
 }
 
@@ -416,6 +429,7 @@ class Board {
     id('snap').setAttribute('aria-pressed', snap)
     this.steps = steps
     this.selected = this.invalid = -1
+    this.traceStart = null
     this.tool(false)
     this.arrange()
     if (layout) {
@@ -446,6 +460,7 @@ class Board {
 
   // Adding a card must not reset a hand-arranged map.
   structure(selected) {
+    this.traceStart = null
     if (!this.custom) this.arrange()
     const last = this.steps.at(-1)
     if (!last.point) {
@@ -489,7 +504,7 @@ class Board {
     button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
 
-  lines(replay = false) {
+  lines() {
     const edges = []
     const targets = destinationsFor(this.steps)
     const sequence = isSequence(targets)
@@ -504,18 +519,21 @@ class Board {
       }
     })
     planRoutes(edges, this.steps.map(step => step.point))
-    if (this.selected >= 0) traceIncoming(edges, depth, this.selected,
-      replay && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+    if (this.selected >= 0) {
+      const animate = this.traceStart !== null && !matchMedia('(prefers-reduced-motion: reduce)').matches
+      traceIncoming(edges, depth, this.selected, animate ? document.timeline.currentTime-this.traceStart : null)
+    }
     id('flow').replaceChildren(...edges.map(flowLink))
   }
 
   highlight(selected, invalid, replay = false) {
     if (selected === this.selected && invalid === this.invalid && !replay) return
+    if (selected !== this.selected || replay) this.traceStart = replay && selected >= 0 ? document.timeline.currentTime : null
     const redraw = new Set([this.selected, this.invalid, selected, invalid])
     this.selected = selected
     this.invalid = invalid
     for (const i of redraw) if (this.steps[i]) this.renderCard(i)
-    this.lines(replay)
+    this.lines()
   }
 
   tool(pan) {
