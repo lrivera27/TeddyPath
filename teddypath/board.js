@@ -141,50 +141,152 @@ function detour(a, b, start, end, curved) {
   return points.slice(1).map((p,i) => ' Q' + [points[i],midpoint(points[i],p)]).join('') + ' Q' + end + ' '
 }
 
-// Long jumps and retries use the space outside the occupied rows. Keep
-// corners tight so the curves stay in the gaps between columns.
-function outsidePath(x, y, u, v, span, straight, topExit, topEntry) {
-  // Separate retries above the flow from forward shortcuts below it.
-  const row = u < x ? Math.min(...span.map(p => p.y)) - 28 :
-    Math.max(...span.map(p => p.y)) + CARD.height + 28
-  // A card above a retry may have been dragged past the original column edge.
-  const right = u < x ? Math.max(x, ...span.filter(p => p.y < y).map(p => p.x + CARD.width)) : x
-  const left = u < x ? Math.min(u, ...span.filter(p => p.y < v).map(p => p.x - 6)) : u
-  const exit = topExit ? x : right + 28, entry = topEntry ? u : left - 22
-  const corners = [[exit,row],[entry,row]]
-  if (!topExit) corners.unshift([exit,y])
-  if (!topEntry) corners.push([entry,v])
+// Place the shortest spans closest to the cards. Disjoint spans can reuse a row.
+const LANE_GAP = 22
+const OUTER_MARGIN = 28
+
+function outsidePort(card, outgoing, direction, span, length) {
+  const stack = span.filter(p => (p.y-card.y)*direction > 0 && Math.abs(p.x-card.x) < CARD.width)
+  const clear = !stack.some(p => Math.abs(p.x-card.x) <= CARD.width/2)
+  const side = clear ? [0,direction] : outgoing ? sides.right : sides.left
+  let turn = card.x + CARD.width/2
+  if (side[0] > 0) turn = Math.max(card.x, ...stack.map(p => p.x)) + CARD.width
+  if (side[0] < 0) turn = Math.min(card.x, ...stack.map(p => p.x))
+  return {side, turn, outgoing, direction, length, y:card.y, dx:0, dy:0}
+}
+
+function planRoutes(edges, points) {
+  const ports = new Map(), lanes = [], splits = new Map(), joins = new Map()
+  function collect(groups, key, item) {
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
+  }
+  for (const edge of edges) {
+    if (!edge.layered || edge.style === 'hidden') continue
+    if (edge.change === 1) {
+      collect(splits,edge.from,edge)
+      collect(joins,edge.to,edge)
+      continue
+    }
+    const a = edge.from.point, b = edge.to.point
+    const direction = Math.sign(edge.change)
+    const span = points.filter(p => p.x + CARD.width > Math.min(a.x,b.x) &&
+      p.x < Math.max(a.x,b.x) + CARD.width)
+    const row = direction < 0 ? Math.min(...span.map(p => p.y)) - OUTER_MARGIN :
+      Math.max(...span.map(p => p.y)) + CARD.height + OUTER_MARGIN
+    const length = Math.abs(a.x-b.x)
+    const exit = outsidePort(a,true,direction,span,length)
+    const entry = outsidePort(b,false,direction,span,length)
+    for (const port of [exit,entry]) {
+      const key = [direction,port.side[0],port.turn].join(',')
+      collect(ports,key,port)
+    }
+    edge.exit = exit
+    edge.entry = entry
+    edge.route = {direction, row, length, exit, entry}
+    lanes.push(edge.route)
+  }
+
+  for (const group of splits.values()) spreadBranches(group,'to','exit')
+  for (const group of joins.values()) spreadBranches(group,'from','entry')
+  for (const group of ports.values()) spreadPorts(group)
+
+  const occupied = []
+  for (const route of lanes.sort((a,b) => a.length-b.length)) {
+    const left = Math.min(route.exit.turn,route.entry.turn)
+    const right = Math.max(route.exit.turn,route.entry.turn)
+    const conflicts = occupied.filter(p => left <= p.right + LANE_GAP && right >= p.left - LANE_GAP)
+    conflicts.sort((a,b) => route.direction*(a.row-b.row))
+    for (const p of conflicts) {
+      if (Math.abs(route.row-p.row) < LANE_GAP) route.row = p.row + route.direction*LANE_GAP
+    }
+    occupied.push({left,right,row:route.row})
+  }
+}
+
+// Match the vertical order at both ends of a fan so adjacent branches don't cross at the tip.
+function spreadBranches(group, neighbor, port) {
+  if (group.length < 2) return
+  group.sort((a,b) => a[neighbor].point.y-b[neighbor].point.y)
+  const gap = Math.min(24, CARD.height*.65/(group.length-1))
+  group.forEach((edge,i) => { edge[port] = {dx:0,dy:(i-(group.length-1)/2)*gap} })
+}
+
+function spreadPorts(group) {
+  const {side:[side], direction} = group[0]
+  const intervals = Math.max(1,group.length-1)
+  if (side) {
+    // Keep the shortest vertical runs nearest the stack and leave the center for forward links.
+    group.sort((a,b) => direction*(b.y-a.y) || a.length-b.length)
+    const gap = Math.min(16, (GAP.x-40)/intervals)
+    group.forEach((p,i) => {
+      p.turn += side*(20+i*gap)
+      p.dy = direction*(24 + (group.length-1-i)*Math.min(18,40/intervals))
+    })
+    return
+  }
+  const order = p => p.length * direction * (p.outgoing ? -1 : 1)
+  group.sort((a,b) => order(a)-order(b))
+  const gap = Math.min(26, (CARD.width/2)/intervals)
+  group.forEach((p,i) => {
+    p.dx = (i-(group.length-1)/2)*gap
+    p.turn += p.dx
+  })
+}
+
+// Decision sides slope inward by 26px from the center tip to the top or bottom.
+function portInset(step, dy) {
+  return step.routes.length ? Math.abs(dy)*26/(CARD.height/2) : 0
+}
+
+function outsidePath(x, y, u, v, {exit,entry,row}, straight) {
+  const corners = [[exit.turn,row],[entry.turn,row]]
+  if (exit.side[0]) corners.unshift([exit.turn,y])
+  if (entry.side[0]) corners.push([entry.turn,v])
   if (straight) return ' L' + [...corners,[u,v]]
   const route = [[x,y], ...corners, [u,v]]
   const toward = (p,q) => p.map((n,i) => n + 12 * Math.sign(q[i]-n))
   return corners.map((p,i) => ' L' + toward(p,route[i]) + ' Q' + [p,toward(p,route[i+2])]).join('') + ' L' + [u,v]
 }
 
-function columnTop(card, points) {
-  return !points.some(p => Math.abs(p.x - card.x) < CARD.width / 2 && p.y < card.y)
+// Walk incoming links once. A retry into the selection is a possible arrival,
+// but following it backwards through the cycle would light up downstream steps.
+function traceIncoming(edges, depth, selected, replay) {
+  const incoming = depth.map(() => [])
+  for (const edge of edges) {
+    if (edge.style !== 'hidden') incoming[edge.target].push(edge)
+  }
+  const visited = new Set([selected])
+  const stages = Math.max(1,depth[selected])
+  const duration = clamp(stages*420, 700, 3200)
+  for (const step of visited) {
+    for (const edge of incoming[step]) {
+      const retry = depth[edge.source] >= depth[step]
+      if (retry && step !== selected) continue
+      if (!retry) visited.add(edge.source)
+      edge.traced = true
+      if (!replay) continue
+      const start = retry ? 0 : depth[edge.source]/stages
+      const end = retry ? 1 : depth[step]/stages
+      edge.motion = {delay:start*duration, duration:(end-start)*duration}
+    }
+  }
 }
 
-function flowLink(from, to, style, active, points, columnChange) {
-  const group = svg('g', {class: active ? 'active' : ''})
+function flowLink({from, to, style, traced, motion, layered, route, exit, entry}) {
+  const group = svg('g', {class: traced ? 'traced' : ''})
   if (style === 'hidden') return group
   const a = from.point, b = to.point
   const dx = b.x - a.x, dy = b.y - a.y
   const horizontal = Math.abs(dx / CARD.width) >= Math.abs(dy / CARD.height)
-  // Use the arranged ports while these two cards still have a gap in the expected direction.
-  const layered = dx * Math.sign(columnChange) > CARD.width + 6 &&
-    !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
   const auto = layered ? sides.right : horizontal ? [Math.sign(dx) || 1,0] : [0,Math.sign(dy)]
-  // A retry can go directly over the flow unless another branch is stacked above its port.
-  const retry = layered && dx < 0
-  const topExit = retry && columnTop(a, points)
-  const topEntry = retry && columnTop(b, points)
-  if (retry) group.classList.add('retry')
-  const [sx,sy] = topExit ? sides.top : sides[from.connectors.outgoing] || auto
-  const [tx,ty] = topEntry ? sides.top : sides[to.connectors.incoming] || auto.map(v => -v)
-  const x = a.x + (1 + sx) * CARD.width / 2
-  const y = a.y + (1 + sy) * CARD.height / 2
-  const u = b.x + (1 + tx) * CARD.width / 2 + 6 * tx
-  const v = b.y + (1 + ty) * CARD.height / 2 + 6 * ty
+  if (route?.direction < 0) group.classList.add('retry')
+  const [sx,sy] = exit?.side || sides[from.connectors.outgoing] || auto
+  const [tx,ty] = entry?.side || sides[to.connectors.incoming] || auto.map(v => -v)
+  const x = a.x + (1 + sx) * CARD.width / 2 + (exit ? exit.dx - sx*portInset(from,exit.dy) : 0)
+  const y = a.y + (1 + sy) * CARD.height / 2 + (exit?.dy || 0)
+  const u = b.x + (1 + tx) * CARD.width / 2 + 6 * tx + (entry ? entry.dx - tx*portInset(to,entry.dy) : 0)
+  const v = b.y + (1 + ty) * CARD.height / 2 + 6 * ty + (entry?.dy || 0)
   const bend = layered ? (u-x)/2 : clamp(Math.hypot(u-x,v-y) * .52, 24, 160)
   const start = 'M' + [x,y]
   let path = start + ' C' + [x+sx*bend,y+sy*bend,u+tx*bend,v+ty*bend,u,v]
@@ -192,10 +294,8 @@ function flowLink(from, to, style, active, points, columnChange) {
   const straight = style === 'straight'
   if (straight) group.classList.add('straight')
   const blocked = (u-x)*sx + (v-y)*sy <= 0 || (x-u)*tx + (y-v)*ty <= 0
-  if (layered && (retry || columnChange > 1)) {
-    const span = points.filter(p => p.x + CARD.width > Math.min(a.x,b.x) &&
-      p.x < Math.max(a.x,b.x) + CARD.width)
-    path = start + outsidePath(x,y,u,v,span,straight,topExit,topEntry)
+  if (route) {
+    path = start + outsidePath(x,y,u,v,route,straight)
   } else if (blocked) {
     const route = detour(a,b,[x+sx*24,y+sy*24],[u+tx*18,v+ty*18],!straight)
     path = start + route + (straight ? ' L' : '') + [u,v]
@@ -207,6 +307,13 @@ function flowLink(from, to, style, active, points, columnChange) {
   }
   const arrow = 'M' + [u+ax*7-ay*5,v+ay*7+ax*5] + ' L' + [u,v,u+ax*7+ay*5,v+ay*7-ax*5]
   group.append(svg('path', {d:path}), svg('circle', {cx:x, cy:y, r:4}), svg('path', {d:arrow}))
+  if (motion) {
+    const line = svg('path', {d:path, pathLength:1, class:'trace'})
+    line.style.animationDelay = motion.delay + 'ms'
+    line.style.animationDuration = motion.duration + 'ms'
+    line.onanimationend = () => line.remove()
+    group.append(line)
+  }
   return group
 }
 
@@ -382,31 +489,33 @@ class Board {
     button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
   }
 
-  link(i, target, points, columnChange) {
-    const style = this.steps[i].connectors.line || this.style
-    return flowLink(this.steps[i], this.steps[target], style, i === this.selected || target === this.selected,
-                    points, columnChange)
-  }
-
-  lines() {
-    const links = []
+  lines(replay = false) {
+    const edges = []
     const targets = destinationsFor(this.steps)
-    // Dragging changes coordinates, not which edges are retries or shortcuts.
-    const depth = isSequence(targets) ? null : branchColumns(targets).depth
-    const points = this.steps.map(step => step.point)
+    const sequence = isSequence(targets)
+    const depth = sequence ? targets.map((_,i) => i) : branchColumns(targets).depth
     targets.forEach((next, i) => {
-      for (const target of next) links.push(this.link(i, target, points, depth ? depth[target] - depth[i] : 0))
+      for (const target of next) {
+        const from = this.steps[i], to = this.steps[target]
+        const change = sequence ? 0 : depth[target] - depth[i]
+        const layered = (to.point.x-from.point.x)*Math.sign(change) > CARD.width + 6 &&
+          !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
+        edges.push({from, to, source:i, target, change, layered, style:from.connectors.line || this.style})
+      }
     })
-    id('flow').replaceChildren(...links)
+    planRoutes(edges, this.steps.map(step => step.point))
+    if (this.selected >= 0) traceIncoming(edges, depth, this.selected,
+      replay && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+    id('flow').replaceChildren(...edges.map(flowLink))
   }
 
-  highlight(selected, invalid) {
-    if (selected === this.selected && invalid === this.invalid) return
+  highlight(selected, invalid, replay = false) {
+    if (selected === this.selected && invalid === this.invalid && !replay) return
     const redraw = new Set([this.selected, this.invalid, selected, invalid])
     this.selected = selected
     this.invalid = invalid
     for (const i of redraw) if (this.steps[i]) this.renderCard(i)
-    this.lines()
+    this.lines(replay)
   }
 
   tool(pan) {
@@ -430,6 +539,7 @@ class Board {
     this.width = this.viewport.clientWidth
     this.height = this.viewport.clientHeight
     this.world.style.transform = 'translate(' + this.x + 'px,' + this.y + 'px) scale(' + this.zoom + ')'
+    this.world.style.setProperty('--wire-width', clamp(1.2/this.zoom, 2, 6))
     const grid = GRID * (!this.snap && this.zoom < .55 ? this.zoom * 2 : this.zoom)
     this.viewport.style.backgroundSize = grid + 'px ' + grid + 'px'
     this.viewport.style.backgroundPosition = (this.x-grid/2) + 'px ' + (this.y-grid/2) + 'px'
@@ -438,8 +548,11 @@ class Board {
 
   fit() {
     const xs = this.steps.map(s => s.point.x), ys = this.steps.map(s => s.point.y)
-    const left = Math.min(...xs), top = Math.min(...ys)
-    const width = Math.max(...xs) - left + CARD.width, height = Math.max(...ys) - top + CARD.height
+    const flow = id('flow').getBBox()
+    const left = Math.min(...xs, flow.width ? flow.x : Infinity)
+    const top = Math.min(...ys, flow.height ? flow.y : Infinity)
+    const width = Math.max(Math.max(...xs)+CARD.width, flow.width ? flow.x+flow.width : -Infinity) - left
+    const height = Math.max(Math.max(...ys)+CARD.height, flow.height ? flow.y+flow.height : -Infinity) - top
     const w = this.viewport.clientWidth, h = this.viewport.clientHeight
     if (!w || !h) return
     this.zoom = Math.min(Math.max(w - 74, w * .7) / width, Math.max(h - 180, h * .5) / height, 1)

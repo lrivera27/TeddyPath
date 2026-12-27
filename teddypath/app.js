@@ -90,7 +90,7 @@ if (location.hash) {
 let library, project, state, plan
 let busy = false, dirty = false, selected = -1, checking = 0, showErrors = false
 let layoutSave = Promise.resolve(), pendingLayout = 0, messageTimer, validationTimer
-const board = new Board(selectStep, persistLayout)
+const board = new Board((index, focus) => selectStep(index, focus, true), persistLayout)
 
 async function api(path, data, keepalive = false) {
   const headers = {Authorization:'Bearer ' + token, 'Content-Type':'application/json'}
@@ -504,7 +504,7 @@ function orderList() {
     const li = el('li')
     const button = el('button', step.kind)
     button.append(el('span', 'emblem', String(i+1)), el('span', 'order-title', stepName(step, i)), icon('right'))
-    button.onclick = () => selectStep(i, true)
+    button.onclick = () => selectStep(i, true, true)
     li.append(button)
     return li
   })
@@ -512,7 +512,7 @@ function orderList() {
   id('step-count').textContent = stepCount(rows.length)
 }
 
-function selectStep(index, focus = false) {
+function selectStep(index, focus = false, trace = false) {
   selected = index
   const skill = index < 0
   id('open-inspector').hidden = true
@@ -522,7 +522,7 @@ function selectStep(index, focus = false) {
   id('add').disabled = state.steps.length >= 50
   id('panel-heading').textContent = skill ? 'Skill details' : 'Step ' + (index + 1) + ' of ' + state.steps.length
   document.querySelector('.inspector-body').scrollTop = 0
-  board.highlight(index, showErrors && plan?.step ? plan.step - 1 : -1)
+  board.highlight(index, showErrors && plan?.step ? plan.step - 1 : -1, trace)
   displayProblem()
   if (skill) {
     orderList()

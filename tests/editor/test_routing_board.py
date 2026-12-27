@@ -68,6 +68,32 @@ window.addEventListener('load', () => {
     board.position(1, {x:upper.x + 44, y:upper.y})
   }
   const [ask, right, done, left] = layoutData().layout
+  if (location.search === '?trace' || location.search === '?reduced') {
+    const reduced = location.search === '?reduced'
+    const media = window.matchMedia.bind(window)
+    window.matchMedia = q => q.includes('prefers-reduced-motion') ? {matches:reduced} : media(q)
+    const click = i => id('cards').children[i].click()
+    const traced = () => Array.from(id('flow').children, g => Number(g.classList.contains('traced'))).join('')
+    const animations = () => id('flow').getAnimations({subtree:true})
+    click(2)
+    const join = traced()
+    if (reduced) {
+      document.title = [join, animations().length].join('|')
+      return
+    }
+    const first = animations()
+    const timing = first.map(a => a.effect.getTiming())
+    const ordered = timing[0].duration === timing[3].delay && timing[1].delay === timing[0].delay
+    click(2)
+    const replay = animations().every(a => !first.includes(a))
+    click(0)
+    const retry = traced()
+    click(3)
+    const branch = traced()
+    id('details').click()
+    document.title = [join,first.length,ordered,replay,retry,branch,animations().length,traced()].join('|')
+    return
+  }
   if (location.search === '?move') {
     const paths = () => Array.from(id('flow').children, group => group.firstChild.getAttribute('d'))
     const beforeMove = paths()
@@ -89,8 +115,11 @@ window.addEventListener('load', () => {
     const clear = path => {
       for (let i = 1; i < path.getTotalLength(); i += 3) {
         const p = path.getPointAtLength(i)
-        if (layoutData().layout.some(card => p.x > card.x && p.x < card.x + CARD.width &&
-            p.y > card.y && p.y < card.y + CARD.height)) return false
+        if (layoutData().layout.some((card,index) => {
+          const dy = Math.abs(p.y-card.y-CARD.height/2)
+          const inset = steps[index].routes ? 26*dy/(CARD.height/2) : 0
+          return p.x > card.x+inset && p.x < card.x+CARD.width-inset && dy < CARD.height/2
+        })) return false
       }
       return true
     }
@@ -222,6 +251,37 @@ class RoutingBoardTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(title, "true|true|true|true|true|true|true|1")
+
+    def test_click_traces_incoming_paths_in_order_and_replays_without_cycling(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?trace")
+
+        # Assert
+        self.assertEqual(title, "111110|5|true|true|000001|100000|0|000000")
+
+    def test_reduced_motion_highlights_the_same_paths_without_animation(self) -> None:
+        # Arrange
+        browser, sut = self._page(ARRANGE_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut, "?reduced")
+
+        # Assert
+        self.assertEqual(title, "111110|0")
+
+    def test_large_board_separates_overlapping_retries_and_shortcuts(self) -> None:
+        # Arrange
+        fixture = Path(__file__).with_name("large_board.js").read_bytes()
+        browser, sut = self._page(b"<script>" + fixture + b"</script>")
+
+        # Act
+        title = self._open(browser, sut)
+
+        # Assert
+        self.assertEqual(title, "31|16|6|true|true|true")
 
     def test_moving_one_branch_preserves_other_routes_even_after_reopening(self) -> None:
         # Arrange
