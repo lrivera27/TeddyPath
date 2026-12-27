@@ -1,4 +1,5 @@
 import shutil
+from typing import cast
 
 from teddypath.library import Library
 
@@ -10,6 +11,20 @@ class SessionTests(LocalLibrary):
         super().setUp()
         self.sut = self.library
         self.sut.configure(self.location)
+
+    def test_library_previews_only_the_first_three_step_types(self) -> None:
+        # Arrange
+        steps = ["Read notes", {"python": "Count rows"}, {"script": "print(42)"}, "Report"]
+        self.sut.change("create", dict(self.data, steps=steps))
+
+        # Act
+        result = self.sut.browse(self.location)
+
+        # Assert
+        items = cast(list[dict[str, object]], result["items"])
+        self.assertEqual(items[0]["kinds"], ["instruction", "python", "script"])
+        self.assertEqual(items[0]["count"], 4)
+        self.assertNotIn("steps", items[0])
 
     def test_preview_skips_install_and_shows_only_the_current_step(self) -> None:
         # Arrange
@@ -69,6 +84,39 @@ class SessionTests(LocalLibrary):
         self.assertEqual(result["external"], ["copy"])
         with self.assertRaises(ValueError):
             self.sut.browse(self.location, "foreign")
+
+    def test_open_library_recognizes_a_new_editable_skill_from_another_session(self) -> None:
+        # Arrange
+        self.sut.browse(self.location)
+        created = Library(self.profile).change("create", self.data)
+
+        # Act
+        listing = self.sut.browse(self.location)
+
+        # Assert
+        items = cast(list[dict[str, object]], listing["items"])
+        self.assertEqual(listing["external"], [])
+        self.assertEqual(items[0]["id"], created["id"])
+        self.assertTrue(items[0]["installed"])
+        self.assertEqual(self.sut.change("inspect", created)["steps"], self.data["steps"])
+
+    def test_standalone_copy_appears_once_the_last_required_file_arrives(self) -> None:
+        # Arrange
+        self.sut.change("create", self.data)
+        copy = self.root / "copy"
+        copy.mkdir()
+        source = self.root / "review"
+        shutil.copytree(source / "scripts", copy / "scripts")
+        shutil.copyfile(source / "SKILL.md", copy / "SKILL.md")
+        partial = self.sut.browse(self.location)
+        shutil.copyfile(source / "skill.toml", copy / "skill.toml")
+
+        # Act
+        complete = self.sut.browse(self.location)
+
+        # Assert
+        self.assertEqual(partial["external"], [])
+        self.assertEqual(complete["external"], ["copy"])
 
     def test_unrelated_folder_is_protected(self) -> None:
         # Arrange

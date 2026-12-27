@@ -221,43 +221,83 @@ async function initialize() {
   await switchFolder(await chooseFolder({auto:true}))
 }
 
-function libraryItem(name, description, status, count, action) {
+function stepPreviewIcons(types, count) {
+  if (!count) return labeled('emblem', 'lock', '')
+  const strip = el('span', 'step-strip')
+  for (const type of types) {
+    const badge = labeled('emblem ' + type, kinds[type].icon, '')
+    badge.title = kinds[type].label
+    strip.append(badge)
+  }
+  if (count > types.length) strip.append(el('span', 'more-steps', '+' + (count - types.length)))
+  return strip
+}
+
+function libraryItem(name, description, status, count, action, types = []) {
   const item = el('button', 'library-item')
+  item.dataset.search = (name + ' ' + description).toLocaleLowerCase()
   const top = el('span', 'row split-row')
-  const tag = status === 'Saved' ? 'saved' : status === 'Draft' ? 'draft' : ''
-  top.append(labeled('emblem', count ? 'arrange' : 'lock', ''), el('span', 'tag ' + tag, status))
+  const tag = status === 'Saved' ? 'saved' : status.startsWith('Draft') ? 'draft' : ''
+  top.append(stepPreviewIcons(types, count), el('span', 'tag ' + tag, status))
   const bottom = el('span', 'path', count ? stepCount(count) : 'SKILL.md')
-  bottom.append(icon('right'))
+  bottom.append(icon('arrow'))
   item.append(top, el('strong', '', name), el('p', '', description), bottom)
   item.onclick = () => perform(action)
   return item
 }
 
+function filterLibrary() {
+  const query = id('find-skill').value.trim().toLocaleLowerCase()
+  let visible = 0
+  for (const item of id('library-items').children) {
+    item.hidden = !item.dataset.search.includes(query)
+    if (!item.hidden) visible++
+  }
+  id('no-matches').hidden = !query || visible > 0 || !id('library-items').childElementCount
+  id('skill-count').textContent = visible
+}
+id('find-skill').oninput = filterLibrary
+
 function showLibrary(data) {
-  library = data
   state = null
   dirty = false
   page('library')
+  id('find-skill').value = ''
+  renderLibrary(data)
+}
+
+function renderLibrary(data) {
+  library = data
+  const grid = id('library-items')
+  const scroll = id('library').scrollTop
+  const focused = document.activeElement?.closest('.library-item')?.dataset.key
   const count = data.items.length + data.external.length
   id('library-path').textContent = id('library-path').title = data.root
-  id('skill-count').textContent = count
+  id('skill-search').hidden = !count && !id('find-skill').value
   id('empty').hidden = count > 0
   id('new').hidden = !count
   const items = data.items.map(item => {
     const status = item.mode !== 'edit' ? 'Preview' : item.pending ? 'Draft changes' : item.installed ? 'Saved' : 'Draft'
-    return libraryItem(item.name, item.description || 'Use when asked for ' + item.name + '.', status, item.count,
-      async () => openSkill(await send('inspect', {id:item.id})))
+    const card = libraryItem(item.name, item.description || 'Use when asked for ' + item.name + '.', status, item.count,
+      async () => openSkill(await send('inspect', {id:item.id})), item.kinds)
+    card.dataset.key = 'skill:' + item.id
+    return card
   })
   for (const name of data.external) {
-    items.push(libraryItem(name, 'A standalone skill from this folder.', 'Read only', null, async () => {
+    const card = libraryItem(name, 'A standalone skill from this folder.', 'Read only', null, async () => {
       const data = await browse(project, name)
       state = {name}
       page('external')
       id('external-title').textContent = name
       id('external-text').textContent = data.text
-    }))
+    })
+    card.dataset.key = 'copy:' + name
+    items.push(card)
   }
-  id('library-items').replaceChildren(...items)
+  grid.replaceChildren(...items)
+  filterLibrary()
+  if (focused) items.find(card => card.dataset.key === focused)?.focus({preventScroll:true})
+  id('library').scrollTop = scroll
 }
 
 function home() {
@@ -980,21 +1020,33 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { if (e.key === ' ') releaseSpace() })
 window.addEventListener('blur', releaseSpace)
 
+const LIBRARY_REFRESH_MS = 1000
+const BOARD_REFRESH_MS = 3500
+let refreshing = false
+
 async function refresh() {
-  if (!library || busy || pendingLayout || (state && !state.id) || document.hidden || document.querySelector('dialog[open]')) return
-  const previous = state, revision = previous?.revision, folder = project
+  if (refreshing || !library || busy || pendingLayout || (state && !state.id) || document.hidden || document.querySelector('dialog[open]')) return
+  const previous = state, revision = previous?.revision, folder = project, listing = library
+  refreshing = true
   try {
     const data = previous ? await send('inspect', {id:previous.id, since:revision}) : await browse(folder)
     if (busy || pendingLayout || state !== previous || state?.revision !== revision || folder !== project ||
-        document.querySelector('dialog[open]')) return
+        library !== listing || document.hidden || document.querySelector('dialog[open]')) return
     if (!previous) {
-      if (JSON.stringify(data) !== JSON.stringify(library)) showLibrary(data)
+      if (JSON.stringify(data) !== JSON.stringify(library)) renderLibrary(data)
       return
     }
     if (data.revision === state.revision) return
     if (dirty) return notify('This skill changed in another window. Copy your edits before reloading.', true)
     openSkill(data)
-  } catch (error) { notify(error.message, true) }
+  } catch (error) {
+    if (state === previous && library === listing) notify(error.message, true)
+  } finally {
+    refreshing = false
+  }
+}
+function refreshLibrary() {
+  if (document.body.dataset.page === 'library') return refresh()
 }
 window.addEventListener('beforeunload', e => {
   if (dirty || pendingLayout || editingCode()) {
@@ -1003,6 +1055,9 @@ window.addEventListener('beforeunload', e => {
   }
 })
 window.addEventListener('pagehide', () => api('/close', {}, true).catch(() => {}))
-setInterval(refresh, 3500)
+window.addEventListener('focus', refreshLibrary)
+document.addEventListener('visibilitychange', refreshLibrary)
+setInterval(refreshLibrary, LIBRARY_REFRESH_MS)
+setInterval(() => { if (state) refresh() }, BOARD_REFRESH_MS)
 setInterval(() => api('/alive').catch(() => {}), 30000)
 perform(initialize)

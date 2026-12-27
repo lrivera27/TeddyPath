@@ -324,6 +324,7 @@ class State(TypedDict):
     index: int
     values: dict[str, str]
     visited: NotRequired[list[int]]
+    previous: NotRequired[int]
     run_id: NotRequired[str]
     total: NotRequired[int]
 
@@ -417,6 +418,42 @@ def _editable_inputs(plan: Plan, index: int, visited: list[int]) -> set[str]:
     return set(plan.inputs).intersection(plan.steps[index].inputs) - consumed
 
 
+@dataclass(frozen=True, slots=True)
+class RetryQuestion:
+    index: int
+    output: str
+
+
+def _retry_question(plan: Plan, state: State) -> RetryQuestion | None:
+    """Only the model answer handed directly to a pending router can be revised."""
+    index = state["index"]
+    if index == len(plan.steps) or not plan.links[index].choices:
+        return None
+
+    previous = state.get("previous")
+    if previous is None:
+        # Older checkpoints recorded visits without their order. Never guess at a join.
+        previous = _unique_predecessor(plan, index, state.get("visited", []))
+    if previous is None:
+        return None
+
+    question = plan.steps[previous]
+    if question.instruction is None or question.output is None:
+        return None
+    if plan.links[previous].following != index or question.output not in plan.steps[index].inputs:
+        return None
+    return RetryQuestion(previous, question.output)
+
+
+def _unique_predecessor(plan: Plan, index: int, visited: list[int]) -> int | None:
+    candidates: list[int] = []
+    for i in visited:
+        link = plan.links[i]
+        if index in (link.choices.values() or [link.following]):
+            candidates.append(i)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _answer_name(plan: Plan, index: int) -> str | None:
     if index >= len(plan.steps):
         return None
@@ -454,7 +491,7 @@ class ResumeRunUseCase:
         except (OSError, ValueError) as error:
             return Failure(str(error))
 
-        # Accept only the current answer and corrections to unused inputs
+        # Accept the current answer or a correction for a pending step
         try:
             return Success(self._resume(file, state, request))
         except ValueError as error:
@@ -478,20 +515,35 @@ class ResumeRunUseCase:
             raise ValueError("Invalid saved values.")
 
         saved: State = {"plan": plan.identity, "index": index, "values": values, "visited": visited}
+        if "previous" in state:
+            saved["previous"] = self._previous(state["previous"], visited)
         if isinstance(state.get("run_id"), str):
             saved.update(run_id=state["run_id"], total=len(plan.steps))
         return saved
 
+    def _previous(self, value: object, visited: list[int]) -> int:
+        if type(value) is not int or value not in visited:
+            raise ValueError("Invalid previous step.")
+        return value
+
     def _resume(self, file: Path, state: State, request: ResumeRunRequest) -> Run:
         index = state["index"]
+        question = _retry_question(request.plan, state)
         answer = _answer_name(request.plan, index)
         editable = _editable_inputs(request.plan, index, state.get("visited", []))
+        if question is not None:
+            editable.add(question.output)
         supplied = _arguments(request.pairs, editable | ({answer} if answer else set()))
+
+        # Replay a replacement through the original verifier before routing again.
+        if question is not None and question.output in supplied:
+            index = question.index
+            answer = question.output
         response = supplied.pop(answer, "") if answer else ""
         if answer == "@result" and not response:
             raise ValueError('Supply "@result=<value>" to next.')
 
-        resumed: State = {**state, "values": {**state["values"], **supplied}}
+        resumed: State = {**state, "index": index, "values": {**state["values"], **supplied}}
         return Run(file, resumed, response)
 
 
@@ -704,7 +756,7 @@ class SaveProgressUseCase:
         index = request.state["index"]
         visited = set(request.state.get("visited", []))
         visited.add(index)
-        return {**request.state, "index": target, "values": values, "visited": sorted(visited)}
+        return {**request.state, "index": target, "previous": index, "values": values, "visited": sorted(visited)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1077,8 +1129,11 @@ class RunSkillCommand:
 
     def _pending(self, plan: Plan, state: State, reason: str, directory: Path) -> Failure:
         index = state["index"]
-        options = sorted(_editable_inputs(plan, index, state.get("visited", [])))
-        arguments = " ".join(f'"{name}=<value>"' for name in options)
+        options = _editable_inputs(plan, index, state.get("visited", []))
+        question = _retry_question(plan, state)
+        if question is not None:
+            options.add(question.output)
+        arguments = " ".join(f'"{name}=<value>"' for name in sorted(options))
         hint = f"\nOptional corrections on next: {arguments}" if arguments else ""
         return Failure(f"{plan.steps[index].name} — {reason}{hint}\nRun directory: {directory}")
 

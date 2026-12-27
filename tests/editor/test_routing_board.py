@@ -38,9 +38,36 @@ window.addEventListener('load', () => {
 """
 
 
+LIBRARY_FIXTURE: Final = b"""
+<script>
+let copies = []
+window.fetch = async path => ({ok:true, json:async () => path === '/location' ?
+  {saved:'folder:local'} : {root:'local', items:[], external:copies.slice(), state:'offline'}})
+window.addEventListener('error', e => { document.title = e.message })
+window.addEventListener('load', () => {
+  const grid = id('library-items')
+  const observer = new MutationObserver(() => {
+    if (grid.childElementCount === 1) {
+      id('find-skill').value = 'review'
+      id('find-skill').dispatchEvent(new Event('input'))
+      copies.push('review')
+      return
+    }
+    observer.disconnect()
+    const match = grid.querySelector('button:not([hidden]) strong')
+    document.title = [id('empty').hidden, id('find-skill').value, id('skill-count').textContent,
+                      match?.textContent].join('|')
+  })
+  observer.observe(grid, {childList:true})
+  copies.push('notes')
+  window.dispatchEvent(new Event('focus'))
+})
+</script>
+"""
+
+
 class RoutingBoardTests(unittest.TestCase):
-    def test_route_and_shared_code_survive_reopening(self) -> None:
-        # Arrange
+    def _page(self, fixture: bytes) -> tuple[str, Path]:
         browser = next(_browsers(), None)
         self._require_browser(browser)
         temp = TemporaryDirectory()
@@ -48,13 +75,28 @@ class RoutingBoardTests(unittest.TestCase):
         root = Path(temp.name)
         sut = root / "editor.html"
         page = Editor(root).html()
-        sut.write_bytes(page.replace(b"</head>", FIXTURE + b"</head>"))
+        sut.write_bytes(page.replace(b"</head>", fixture + b"</head>"))
+        return str(browser), sut
+
+    def test_route_and_shared_code_survive_reopening(self) -> None:
+        # Arrange
+        browser, sut = self._page(FIXTURE)
 
         # Act
-        title = self._open(str(browser), sut)
+        title = self._open(browser, sut)
 
         # Assert
         self.assertEqual(title, "go|finish|1|x: int = 1|15")
+
+    def test_library_discovers_new_copies_and_preserves_search(self) -> None:
+        # Arrange
+        browser, sut = self._page(LIBRARY_FIXTURE)
+
+        # Act
+        title = self._open(browser, sut)
+
+        # Assert
+        self.assertEqual(title, "true|review|1|review")
 
     def _require_browser(self, browser: Path | None) -> None:
         if browser is None:
@@ -63,7 +105,7 @@ class RoutingBoardTests(unittest.TestCase):
     def _open(self, browser: str, page: Path) -> str:
         args = [browser, "--headless", "--dump-dom", "--no-first-run", "--disable-extensions",
                 "--disable-background-networking", "--disable-component-update", "--disable-sync",
-                "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
+                "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND", "--virtual-time-budget=2200",
                 f"--user-data-dir={page.parent / 'profile'}", page.as_uri()]
         result = subprocess.run(args, cwd=page.parent, capture_output=True, check=True, timeout=25)
         title = re.search(r"<title>(.*?)</title>", result.stdout.decode("utf-8"))

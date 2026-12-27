@@ -1,4 +1,5 @@
 """Translate editor actions and keep this window's library snapshot current."""
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..contracts import Failure
@@ -16,8 +17,23 @@ from .restore_version import NO_EDITS, RestoreVersionRequest, RestoreVersionUseC
 from .save_skill_orchestrator import SaveSkillRequest
 from .shared.history import Checkpoint
 from .shared.location import LibraryFiles, Location, location, saved_location
-from .shared.records import Skill, pending
+from .shared.records import LibrarySnapshot, Skill, pending
 from .view import summary, view
+
+
+@dataclass(frozen=True, slots=True)
+class _DraftVersion:
+    identity: int
+    modified_ns: int
+    size: int
+
+
+def _draft_version(file: Path) -> _DraftVersion | None:
+    try:
+        info = file.stat()
+    except FileNotFoundError:
+        return None
+    return _DraftVersion(info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 class Library:
@@ -25,16 +41,26 @@ class Library:
         files = LibraryFiles(directory)
         self.config = files.config
         self.file = files.drafts
-        loader = LoadLibraryUseCase()
+        self._loader = LoadLibraryUseCase()
+        self._version = _draft_version(self.file)
+        self._snapshot = self._load(files)
+        self._plan = PlanSkillUseCase()
+        self._commit = CommitChangeUseCase()
 
+    def _load(self, files: LibraryFiles) -> LibrarySnapshot:
         # Capture the revision shared by this session's reads and writes
-        loaded = loader.Execute(files)
+        loaded = self._loader.Execute(files)
         if isinstance(loaded, Failure):
             raise loaded.cause or ValueError(loaded.reason)
 
-        self._snapshot = loaded.value
-        self._plan = PlanSkillUseCase()
-        self._commit = CommitChangeUseCase()
+        return loaded.value
+
+    def _refresh_drafts(self) -> None:
+        version = _draft_version(self.file)
+        if version == self._version and (version is None) == (self._snapshot.contents is None):
+            return
+        self._snapshot = self._load(self._snapshot.files)
+        self._version = version
 
     @property
     def skills(self) -> list[Skill]:
@@ -57,6 +83,8 @@ class Library:
         return configured.value
 
     def browse(self, value: object, folder: str | None = None) -> dict[str, object]:
+        if folder is None:
+            self._refresh_drafts()
         request = BrowseRequest(location(value), self.skills, folder)
         browse = BrowseLibraryUseCase()
         # List the selected library or open an external copy

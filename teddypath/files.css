@@ -12,11 +12,11 @@
   background:var(--paper); color:var(--ink); border:1px solid var(--line); border-radius:12px;
 }
 [data-theme=dark] #files-dialog {
-  --paper:#1e1e1e; --top:#191919; --field:#141414; --hover:#2a2a2a;
-  --line:#373737; --edge:#565656; --divider:#333;
-  --ink:#f3f3f3; --sub:#d5d5d5; --muted:#b5b5b5; --accent:#64e6c5;
-  --select:#193c40; --selected:#a5f9e4; --info:#a6c8ff;
-  --source:#d4d4d4; --gutter:#989898; --highlight:#264f78;
+  --paper:var(--panel); --top:var(--canvas); --field:var(--surface); --hover:inherit;
+  --line:inherit; --edge:inherit; --divider:var(--line);
+  --ink:inherit; --sub:#d5d5e0; --muted:inherit; --accent:inherit;
+  --select:var(--lilac); --selected:var(--deep); --info:#a6c8ff;
+  --source:#d9d9e6; --gutter:#9999ad; --highlight:#49406f;
   --str:#ce9178; --symbol:#9cdcfe; --key:#569cd6; --control:#c586c0;
   --function:#dcdcaa; --literal:#b5cea8; --comment:#83ab69; --type:#4ec9b0;
 }

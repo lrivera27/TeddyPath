@@ -113,7 +113,11 @@ For example, save this JSON as `review.json` and pass it to
 ```
 
 The runner matches stripped stdout after the check passes. An unknown
-answer leaves the script pending. Each input produced by another step must
+answer leaves the script pending. If the preceding question supplied a
+named input to that script, correct it in the same run. For example, after
+`decision=looks good`, use `python -I -S -B scripts/run.py next "RUN_DIR" decision=go`.
+The runner checks the replacement against the question’s verifier, if
+configured, then reruns the router. Each input produced by another step must
 be available on every path to its consumer. Use either routes or fixed
 loops in one skill. After 100 automatic transitions in a routed skill,
 use `next` to continue from the saved step.

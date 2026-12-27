@@ -1,9 +1,23 @@
 from dataclasses import dataclass
+from typing import Final
 
 from ..contracts import Failure, Result, Success
+from ..skills.definition import Step, fields_for
 from ..skills.discover import discover
 from .shared.location import Location
 from .shared.records import Skill, mode, pending
+
+
+PREVIEW_STEPS: Final = 3
+
+
+def _step_kind(step: Step) -> str:
+    fields = fields_for(step)
+    if "script" in fields or "brief" in fields:
+        return "script"
+    if "python" in fields:
+        return "python"
+    return "instruction"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +57,7 @@ class BrowseLibraryUseCase:
 
             index = skill["index"]
             items.append(dict(id=skill["id"], name=skill["name"], count=len(skill["steps"]),
+                              kinds=[_step_kind(step) for step in skill["steps"][:PREVIEW_STEPS]],
                               mode=mode(skill), step=None if index is None else index + 1,
                               description=skill["description"], model_invocable=skill["model_invocable"],
                               installed=installed, pending=pending(skill)))

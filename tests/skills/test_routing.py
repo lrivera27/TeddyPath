@@ -4,6 +4,8 @@ import subprocess
 import sys
 import time
 
+from teddypath.runner import State
+
 from .fixture import SkillLibrary, SkillRun, StandaloneSkill
 
 
@@ -14,6 +16,76 @@ def _review() -> dict[str, object]:
         {"id": "revise", "instruction": "Revise", "output": "notes", "next_step": "accept"},
         {"id": "accept", "instruction": "Accept"},
     ]}
+
+
+class ReviewAnswerTests(StandaloneSkill):
+    def _start_review(self, check: str | None = None) -> SkillRun:
+        question: dict[str, object] = {
+            "id": "ask", "instruction": "Ask for change, drop or go.", "output": "decision",
+        }
+        if check is not None:
+            question["verify"] = check
+        sut = self._copy({"name": "Review", "steps": [
+            question,
+            {"script": "import sys\nprint(sys.argv[1].strip().lower())", "inputs": ["decision"],
+             "routes": {"change": "revise", "drop": "END", "go": "implement"}},
+            {"id": "revise", "instruction": "Revise the plan.", "next_step": "ask"},
+            {"id": "implement", "instruction": "Implement the approved plan."},
+        ]})
+        self._stdout(sut.start())
+        return sut
+
+    def test_unknown_result_accepts_a_corrected_model_answer_in_the_same_run(self) -> None:
+        # Arrange
+        sut = self._start_review()
+        blocked = self._blocked(sut.next("decision=looks good"))
+
+        # Act
+        result = sut.next("decision=GO")
+
+        # Assert
+        self.assertIn("Implement the approved plan.", self._stdout(result))
+        self.assertIn("decision=<value>", blocked)
+        self.assertEqual(self._progress(3)["decision"], "GO")
+
+    def test_corrected_answer_must_pass_the_question_check(self) -> None:
+        # Arrange
+        sut = self._start_review("import sys\nif sys.stdin.read().strip() == 'go': sys.exit('Check failed')")
+        self._blocked(sut.next("decision=looks good"))
+
+        # Act
+        result = sut.next("decision=go")
+
+        # Assert
+        self.assertIn("Check failed", self._blocked(result))
+        self.assertEqual(self._progress(1)["decision"], "looks good")
+
+    def test_checkpoint_from_before_the_fix_can_recover(self) -> None:
+        # Arrange
+        sut = self._start_review()
+        self._blocked(sut.next("decision=looks good"))
+        saved: State = json.loads(self.state.read_bytes())
+        saved.pop("previous", None)
+        self.state.write_text(json.dumps(saved), encoding="utf-8")
+
+        # Act
+        result = sut.next("decision=change")
+
+        # Assert
+        self.assertIn("Revise the plan.", self._stdout(result))
+        self.assertEqual(self._progress(2)["decision"], "change")
+
+    def test_accepted_decision_is_locked_after_routing(self) -> None:
+        # Arrange
+        sut = self._start_review()
+        self._stdout(sut.next("decision=go"))
+
+        # Act
+        result = sut.next("decision=drop")
+
+        # Assert
+        self.assertIn("earlier input", self._blocked(result))
+        self.assertEqual(self._progress(3)["decision"], "go")
 
 
 class RouteTests(StandaloneSkill):

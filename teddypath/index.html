@@ -52,10 +52,12 @@
 
 <main id="library" hidden>
   <section class="shelf">
-    <div class="row split-row"><h1>My skills <span id="skill-count"></span></h1>
+    <div class="row shelf-heading"><h1>My skills <span id="skill-count"></span></h1>
+      <div id="skill-search" data-icon="search"><input type="search" id="find-skill" placeholder="Search skills" aria-label="Search skills"></div>
       <button class="primary" id="new" data-icon="plus">New skill</button>
     </div>
     <div id="library-items"></div>
+    <p id="no-matches" role="status" hidden>No matching skills. Try a different name or description.</p>
     <section class="welcome" id="empty" hidden>
       <div class="illustration" aria-hidden="true"><span data-icon="agent"></span><span data-icon="script"></span><span data-icon="check"></span></div>
       <h2>Start with a single step</h2>
