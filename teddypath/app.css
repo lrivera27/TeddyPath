@@ -80,6 +80,10 @@ section,div,aside { scrollbar-color:#d2d6e2 transparent; scrollbar-width:thin }
 #back { color:var(--muted); font-weight:530 }
 #name-crumb { flex:0 1 auto; display:block; min-width:0; color:var(--ink); max-width:40vw; text-overflow:ellipsis; overflow:hidden; font-size:14px; font-weight:640 }
 #name-crumb:disabled { opacity:1 }
+#editor-actions { flex:none }
+#section-path { color:var(--muted); gap:2px; flex:0 1 auto }
+#section-crumb { display:block; min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; font-size:14px; color:var(--ink) }
+#breadcrumbs:has(#section-path:not([hidden])) #name-crumb { color:var(--muted); font-weight:520 }
 #library-location .path { font-size:13px; margin-right:6px }
 #library-path { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 body:not([data-page=editor]) #editor-actions,body:not([data-page=library]) #library-location,
@@ -207,6 +211,8 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 .tools .square,.zoom .square { padding:0 }
 .tools .icon { height:18px; width:18px }
 .tools #add .icon { color:var(--accent); stroke-width:2.3 }
+.tools #to-parent { background:var(--lilac); color:var(--deep); margin-right:4px }
+.tools #to-parent:hover { color:var(--on-action); background:var(--action) }
 .divider { width:1px; background:var(--line); height:21px; margin:0 3px }
 .plan-tools { position:absolute; top:24px; right:22px; gap:8px }
 .plan-tools .floating { position:static; border-radius:10px; font-size:12.5px; height:38px; font-weight:580; gap:7px }
@@ -222,6 +228,8 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 .instruction { --kind:var(--deep); --wash:var(--lilac) }
 .script { --kind:var(--green); --wash:var(--success) }
 .python { --kind:var(--warning); --wash:var(--warm) }
+.section { --kind:#28609e; --wash:#e3f1ff }
+[data-theme=dark] .section { --kind:#98caff; --wash:#233958 }
 .kind { font-weight:630; font-size:12px; color:var(--kind); gap:8px; white-space:nowrap }
 .emblem { width:30px; height:30px; display:grid; place-items:center; border-radius:8px; color:var(--kind,var(--deep)); background:var(--wash,var(--lilac)); flex:none }
 .emblem .icon { width:17px; height:17px; stroke-width:1.95 }
@@ -268,6 +276,20 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 .port-info .grip { margin-left:auto; color:#969caf }
 .grip .icon { width:17px; height:17px; stroke-width:3 }
 .card.selected .rank { color:var(--accent) }
+.card.section:not(.invalid,.selected) {
+  background:linear-gradient(135deg,color-mix(in srgb,var(--wash) 52%,var(--surface)),var(--surface) 82%);
+  border-color:color-mix(in srgb,var(--kind) 36%,var(--surface));
+  box-shadow:0 4px 0 -1px var(--wash),0 5px 0 -1px color-mix(in srgb,var(--kind) 32%,var(--surface)),var(--shadow);
+}
+.card.section:not(.invalid,.selected):hover { border-color:var(--kind) }
+.section .enter-section { color:var(--kind); font-size:13px; font-weight:630; margin-left:auto }
+.card.section .step-strip { gap:11px }
+.card.section .step-strip .emblem { width:25px; height:25px; border-radius:7px }
+.card.section .step-strip .icon { width:15px; height:15px }
+.section-exit { background:var(--soft); padding:12px; font-size:13px; border-radius:9px; margin-top:18px; overflow-wrap:anywhere }
+.section-exit .icon { display:block; color:var(--deep) }
+#open-section { width:100%; margin-top:12px; color:var(--deep) }
+#group { margin-top:8px }
 
 /* Inspector */
 #inspector { width:clamp(340px,26.5vw,396px); flex:none; min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); z-index:3 }
@@ -285,11 +307,12 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 #order button { display:flex; width:calc(100% + 16px); height:auto; min-height:50px; gap:10px; margin:0 -8px; padding:8px; font-weight:540; text-align:left; white-space:normal; letter-spacing:-.1px }
 #order button .icon:last-child:not(.emblem .icon) { color:#83899a; height:15px; width:15px }
 .order-title { flex:1; overflow-wrap:anywhere; -webkit-line-clamp:2; line-height:1.4 }
+.order-title small { display:block; color:var(--muted); font-size:12px }
 #inspector footer { flex:none; padding:17px 24px; border-top:1px solid var(--line) }
 #destination b { font-size:12.5px; font-weight:620 }
 #destination .icon { width:15px; height:15px; color:var(--muted) }
 #target { display:block; font-size:12px; margin-top:5px; overflow-wrap:anywhere; max-height:54px; overflow:auto }
-#step-actions #remove { margin-left:auto }
+#step-actions #remove,#ungroup { margin-left:auto }
 .segments { display:flex; padding:3px; border-radius:9px; background:var(--canvas); gap:2px }
 .segments button { flex:1; padding:0 5px; color:var(--muted); font-size:12.5px; font-weight:570; border-radius:7px; height:32px }
 .segments button[aria-pressed=true] { background:var(--lilac); box-shadow:0 1px 4px #3336531c; color:var(--deep) }
@@ -363,6 +386,13 @@ body:has(#message:not([hidden])) .board-hint { visibility:hidden }
   .tools,.zoom { left:15px }
   .plan-tools,#shortcuts { right:15px }
 }
+@media (max-width:1020px) {
+  .tools #arrange,.tools #add-section,.tools #to-parent { font-size:0; gap:0; width:34px; padding:0 }
+}
+@media (max-width:430px) {
+  .tools { gap:1px; left:8px }
+  .tools #add { padding:0 5px }
+}
 @media (max-width:900px) {
   :root { --bar:60px }
   #brand span,#back .icon { display:none }
@@ -375,7 +405,7 @@ body:has(#message:not([hidden])) .board-hint { visibility:hidden }
   .app-bar { padding:0 10px; gap:5px }
   #breadcrumbs { padding-left:0 }
   #breadcrumbs::before,#back,#breadcrumbs > span,#preview .icon,#save .icon { display:none }
-  #editor-actions { gap:6px; flex:none }
+  #editor-actions { gap:6px }
   #preview,#save { font-size:13px; padding:0 10px }
   #editor:has(#inspector:not([hidden])) .workspace { margin-right:0 }
   #editor:has(#inspector:not([hidden])) .floating,#editor:has(#inspector:not([hidden])) .plan-tools { display:none }

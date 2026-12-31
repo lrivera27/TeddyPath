@@ -104,6 +104,23 @@ class AuthorTests(unittest.TestCase):
         self.assertEqual(len(skill["history"]), 2)
         self.assertIn("Read notes", str(self.sut("list")))
 
+    def test_append_positions_new_cards_after_the_section_on_the_main_board(self) -> None:
+        # Arrange
+        self.sut("configure", str(self.folder))
+        board = Library(self.profile)
+        board.change("create", {"name": "Note", "steps": [
+            {"instruction": "Read", "section": {"name": "Review", "count": 2}}, "Edit"],
+            "layout": [{"x": 0, "y": 0, "section": {"x": 550, "y": 12}}, {"x": 1900, "y": 800}]})
+
+        # Act
+        self.sut("append", "Note", "--step", "Report")
+
+        # Assert
+        layout = Library(self.profile).skills[0]["layout"]
+        self.assertEqual(layout[0]["section"], {"x": 550, "y": 12})
+        self.assertEqual(layout[1], {"x": 1900, "y": 800})
+        self.assertEqual(layout[2], {"x": 886, "y": 12})
+
     def test_append_preserves_local_code_on_the_original_card(self) -> None:
         # Arrange
         self.sut("configure", str(self.folder))

@@ -234,6 +234,81 @@ window.addEventListener('load', () => {
 
 
 class RoutingBoardTests(unittest.TestCase):
+    def _section_board(self, scenario: str) -> str:
+        fixture = Path(__file__).with_name("section_board.js").read_bytes()
+        browser, page = self._page(b"<script>" + fixture + b"</script>")
+        return self._open(browser, page, "?" + scenario)
+
+    def test_flat_editor_keeps_both_saved_instruction_forms_without_section_fields(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("flat")
+
+        # Assert
+        self.assertEqual(title, "true|true|true")
+
+    def test_refresh_keeps_the_selected_section_on_the_current_board(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("refresh")
+
+        # Assert
+        self.assertEqual(title, "true|true|2|Section 1")
+
+    def test_ungrouping_avoids_manually_positioned_cards_on_the_parent_board(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("ungroup")
+
+        # Assert
+        self.assertEqual(title, "400|64|800|64|true|true")
+
+    def test_new_section_reopens_with_its_own_steps_and_no_nested_section_control(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("new")
+
+        # Assert
+        self.assertEqual(title, "5|Summary|Use plain language.|true|2|Review it.")
+
+    def test_group_and_ungroup_preserve_all_flat_steps_and_routes(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("group")
+
+        # Assert
+        self.assertEqual(title, "2|3|true|4|true")
+
+    def test_stepping_inside_and_moving_cards_retains_both_layouts_and_the_plan(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("move")
+
+        # Assert
+        self.assertEqual(title, "true|true|true|true")
+
+    def test_validation_opens_the_hidden_step_and_focuses_its_check(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("validation")
+
+        # Assert
+        self.assertEqual(title, "false|1|Step 3: Broken check|verify")
+
     def _page(self, fixture: bytes) -> tuple[str, Path]:
         browser = next(_browsers(), None)
         self._require_browser(browser)

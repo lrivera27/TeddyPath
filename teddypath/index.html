@@ -15,6 +15,10 @@
     <button class="plain" id="back" data-icon="grid">My skills</button>
     <span data-icon="right" aria-hidden="true"></span>
     <button class="plain" id="name-crumb" title="Show skill details"></button>
+    <div class="row" id="section-path" hidden>
+      <span data-icon="right" aria-hidden="true"></span>
+      <button class="plain" id="section-crumb" title="Show section details"></button>
+    </div>
   </div>
   <div class="grow"></div>
   <div id="library-location" class="row">
@@ -78,10 +82,12 @@
       </div>
     </div>
     <div class="tools floating row" role="group" aria-label="Board tools">
+      <button id="to-parent" data-icon="back" title="Back to the main plan" hidden>Back to plan</button>
       <button class="square" id="select" data-icon="cursor" aria-label="Select and move steps" title="Select and move steps (V)" aria-pressed="true"></button>
       <button class="square" id="hand" data-icon="hand" aria-label="Pan tool" title="Pan (H or hold Space)" aria-pressed="false"></button>
       <span class="divider"></span>
       <button id="add" data-icon="plus" title="Add a step at the end">Add step</button>
+      <button id="add-section" data-icon="folder" title="Add a section with its own board">Add section</button>
       <button class="square" id="snap" data-icon="grid" title="Snap to grid and equal spacing (hold Alt to move freely)" aria-label="Snap to grid and equal spacing" aria-pressed="false"></button>
       <button id="arrange" data-icon="arrange" title="Arrange cards by execution paths">Arrange</button>
     </div>
@@ -128,6 +134,19 @@
           <select id="lines"><option value="curved">Curved</option><option value="straight">Straight</option><option value="hidden">Hidden</option></select>
           <p class="hint">Set a default here or customize a line on its starting card.</p>
         </div>
+      </section>
+      <section id="section-fields" hidden>
+        <label for="section-name">Section name</label>
+        <input id="section-name" autocomplete="off" maxlength="80" placeholder="e.g. Check the details">
+        <div class="field">
+          <label for="section-instruction">Section instructions <span>Optional</span></label>
+          <textarea id="section-instruction" rows="3" maxlength="4000" placeholder="What should the model keep in mind here?"></textarea>
+          <p class="hint">Guides model steps in this section. Scripts run automatically.</p>
+        </div>
+        <div class="section-exit row"><span data-icon="outgoing"></span><span id="section-resume"></span></div>
+        <button id="open-section" class="secondary" data-icon="folder">Open section</button>
+      </section>
+      <section id="order-panel">
         <div class="section-title row"><h3>Execution order</h3><span id="step-count"></span></div>
         <p class="hint">Moving cards changes the layout only.</p>
         <ol id="order"></ol>
@@ -212,6 +231,13 @@
           </div>
           <p class="hint">Hiding a line keeps the execution order.</p>
         </details>
+        <details class="setting" id="group-settings">
+          <summary><span data-icon="folder">Group into section</span></summary>
+          <label for="group-end">Include this step through</label>
+          <select id="group-end"></select>
+          <button id="group" class="link" data-icon="folder">Create section</button>
+          <p class="hint">Keep the same execution order. Enter on the first step and leave from the last.</p>
+        </details>
         <div class="section-title row"><h3>Inputs &amp; output</h3><span>Optional</span></div>
         <label for="inputs">Input names</label>
         <input id="inputs" aria-describedby="input-hint" autocomplete="off" spellcheck="false" placeholder="e.g. file_path, title">
@@ -242,6 +268,7 @@
       <button class="secondary small" data-icon="up" id="earlier" title="Move earlier in the execution order">Earlier</button>
       <button class="secondary small" data-icon="down" id="later" title="Move later in the execution order">Later</button>
       <button class="square danger" id="remove" data-icon="trash" aria-label="Remove step" title="Remove step"></button>
+      <button class="link" id="ungroup" title="Move all steps back to the main plan" hidden>Ungroup</button>
     </footer>
   </aside>
 </main>

@@ -3,6 +3,8 @@ from typing import Final
 
 from ..definition import Definition, Fields, instruction
 from ..entry import RUN_INTRO, RUNNER, quote
+from .sections import scoped_instruction
+from .validation import Workflow
 
 
 def _text_block(value: str) -> str:
@@ -43,9 +45,9 @@ def _options(step: Fields, lines: list[str], bundle: dict[str, bytes]) -> None:
         bundle[f"scripts/shared/{name}.py"] = source.encode("utf-8")
 
 
-def workflow_files(slug: str, steps: list[Fields], inputs: list[str]) -> dict[str, bytes]:
+def workflow_files(slug: str, steps: list[Fields], workflow: Workflow) -> dict[str, bytes]:
     bundle: dict[str, bytes] = {}
-    lines = ["name = " + quote(slug), "inputs = " + quote(inputs)]
+    lines = ["name = " + quote(slug), "inputs = " + quote(workflow.inputs)]
     for number, step in enumerate(steps, 1):
         lines.extend(["", "[[steps]]", "name = " + quote(step.get("title", f"Step {number}"))])
         _options(step, lines, bundle)
@@ -54,7 +56,8 @@ def workflow_files(slug: str, steps: list[Fields], inputs: list[str]) -> dict[st
         if "script" in step or "brief" in step:
             lines.extend(['mode = "python"', f'execute = "scripts/step-{number}.py"'])
         else:
-            lines.extend(['mode = "model"', "instruction = " + _text_block(instruction(step, number))])
+            text = scoped_instruction(instruction(step, number), number - 1, workflow)
+            lines.extend(['mode = "model"', "instruction = " + _text_block(text)])
         if "brief" in step:
             lines.append("brief = " + _text_block(step["brief"]))
         if "script" in step:

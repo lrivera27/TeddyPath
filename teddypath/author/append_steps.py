@@ -2,8 +2,9 @@ from dataclasses import dataclass
 from typing import Final
 
 from ..contracts import Failure, Result, Success
-from ..library.shared.history import Position
+from ..library.shared.history import Point, Position
 from ..library.shared.records import Skill
+from ..skills.definition import Step, section_ranges
 
 
 # Card width plus horizontal spacing in board.js
@@ -38,7 +39,7 @@ class AppendStepsUseCase:
         steps = [*current["steps"], *request.additions]
         positions = current.get("layout")
         if positions:
-            positions = self._extend(positions, len(request.additions))
+            positions = self._extend(current["steps"], positions, len(request.additions))
 
         return Success(AppendedBoard(current, steps, positions))
 
@@ -50,8 +51,11 @@ class AppendStepsUseCase:
 
         return None
 
-    def _extend(self, positions: list[Position], count: int) -> list[Position]:
-        right = max(point["x"] for point in positions)
-        y = positions[-1]["y"]
+    def _extend(self, steps: list[Step], positions: list[Position], count: int) -> list[Position]:
+        sections = section_ranges(steps)
+        visible: list[Point] = [point.get("section", point) for i, point in enumerate(positions)
+                                if i not in sections or sections[i].start == i]
+        right = max(point["x"] for point in visible)
+        y = visible[-1]["y"]
         extra: list[Position] = [{"x": right + CARD_PITCH_PX * i, "y": y} for i in range(1, count + 1)]
         return [*positions, *extra]

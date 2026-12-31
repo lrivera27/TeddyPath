@@ -7,12 +7,16 @@ from ...skills.definition import Definition, definition
 from .alternates import AlternateText, alternate_text
 
 
-class Position(TypedDict):
+class Point(TypedDict):
     x: float
     y: float
     incoming: NotRequired[str]
     outgoing: NotRequired[str]
     line: NotRequired[str]
+
+
+class Position(Point):
+    section: NotRequired[Point]
 
 
 class Draft(Definition):
@@ -67,20 +71,27 @@ def board_settings(skill: Draft, data: dict[str, object]) -> BoardSettings:
     return {"snap": snap, "lines": lines}
 
 
+def _point(value: object) -> Point:
+    if not isinstance(value, dict):
+        raise ValueError("Invalid card position.")
+    result: Point = {"x": _coordinate(value.get("x")), "y": _coordinate(value.get("y"))}
+    if "incoming" in value:
+        result["incoming"] = _choice(value["incoming"], SIDES)
+    if "outgoing" in value:
+        result["outgoing"] = _choice(value["outgoing"], SIDES)
+    if "line" in value:
+        result["line"] = _choice(value["line"], LINES)
+    return result
+
+
 def layout(value: object, count: int) -> list[Position]:
     if not isinstance(value, list) or len(value) != count:
         raise ValueError("The board must have one position per step.")
     result: list[Position] = []
     for point in value:
-        if not isinstance(point, dict):
-            raise ValueError("Invalid card position.")
-        position: Position = {"x": _coordinate(point.get("x")), "y": _coordinate(point.get("y"))}
-        if "incoming" in point:
-            position["incoming"] = _choice(point["incoming"], SIDES)
-        if "outgoing" in point:
-            position["outgoing"] = _choice(point["outgoing"], SIDES)
-        if "line" in point:
-            position["line"] = _choice(point["line"], LINES)
+        position: Position = {**_point(point)}
+        if isinstance(point, dict) and "section" in point:
+            position["section"] = _point(point["section"])
         result.append(position)
     return result
 

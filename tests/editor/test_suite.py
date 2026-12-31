@@ -1,11 +1,66 @@
 """Editor test suites persist privately and real Python requires an approved saved snapshot."""
 import json
+from pathlib import Path
 import time
 from typing import cast
 
 from teddypath.editor import Editor
 from teddypath.runner import MockCase, MockReport, TestSuite
 from tests.skills.fixture import SkillLibrary, folder_bytes
+
+
+class OrderSuiteTests(SkillLibrary):
+    def setUp(self) -> None:
+        super().setUp()
+        orders = Path(__file__).resolve().parents[2] / "examples/orders"
+        self.first: dict[str, object] = {
+            "script": (orders / "read_prices.py").read_text(encoding="utf-8"),
+            "inputs": ["order_file"], "output": "prices",
+        }
+        self.last: dict[str, object] = {
+            "script": (orders / "total.py").read_text(encoding="utf-8"),
+            "verify": (orders / "check_total.py").read_text(encoding="utf-8"),
+            "inputs": ["prices"], "output": "total",
+        }
+        self.saved = self.library.change("create", {"name": "Order totals", "steps": [self.first, self.last]})
+        self.suite = (orders / "orders.suite.json").read_text(encoding="utf-8")
+        editor = Editor(self.profile)
+        data = dict(self.saved, mock=self.suite, version="")
+        self.version = cast(dict[str, str], editor.request("POST", "/mock/store", data))
+        editor.close()
+
+    def test_reopened_flat_orders_keep_their_existing_suite_and_card_keys(self) -> None:
+        # Arrange
+        sut = Editor(self.profile)
+        self.addCleanup(sut.close)
+        before = self.library.file.read_bytes()
+
+        # Act
+        opened = sut.request("POST", "/mock/suite", self.saved)
+
+        # Assert
+        self.assertEqual(opened, {**self.version, **json.loads(self.suite)})
+        self.assertEqual(self.library.file.read_bytes(), before)
+
+    def test_grouping_the_same_cards_preserves_tests_without_exporting_them(self) -> None:
+        # Arrange
+        target = self.base / "Export"
+        target.mkdir()
+        first = dict(self.first, section={"name": "Calculate", "count": 2})
+        draft = dict(self.saved, steps=[first, self.last], export=f"folder:{target}")
+        sut = self.library
+
+        # Act
+        exported = sut.change("save", draft)
+
+        # Assert
+        editor = Editor(self.profile)
+        self.addCleanup(editor.close)
+        opened = editor.request("POST", "/mock/suite", exported)
+        self.assertEqual(opened, {**self.version, **json.loads(self.suite)})
+        files = folder_bytes(target)
+        self.assertEqual(files.keys() - folder_bytes(self.folder).keys(), {"order-totals/references/section-1.md"})
+        self.assertNotIn(b"Reject a negative total", b"".join(files.values()))
 
 
 class SuiteEditorTests(SkillLibrary):

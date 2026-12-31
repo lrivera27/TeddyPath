@@ -41,6 +41,7 @@ const paths = {
   alert: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 7v6m0 4h.01'
 }
 const kinds = {
+  section: {label: 'Section', icon: 'folder'},
   instruction: {label: 'Instruction', icon: 'agent'},
   python: {label: 'Python task', icon: 'python'},
   script: {label: 'Python script', icon: 'script'}
@@ -92,7 +93,7 @@ if (location.hash) {
 let library, project, state, plan
 let busy = false, dirty = false, selected = -1, checking = 0, showErrors = false
 let layoutSave = Promise.resolve(), pendingLayout = 0, messageTimer, validationTimer
-const board = new Board((index, focus) => selectStep(index, focus, true), persistLayout)
+const board = new Board(chooseCard, persistLayout)
 
 async function api(path, data, keepalive = false) {
   const headers = {Authorization:'Bearer ' + token, 'Content-Type':'application/json'}
@@ -162,6 +163,8 @@ function page(name) {
   id(name).scrollTop = 0
   id('name-crumb').textContent = state?.name || 'Untitled skill'
   id('name-crumb').disabled = name !== 'editor'
+  id('section-crumb').disabled = name !== 'editor'
+  id('section-path').hidden = true
   document.title = (state?.name ? state.name + ' · ' : '') + 'TeddyPath'
   clearTimeout(validationTimer)
   ++checking
@@ -327,10 +330,11 @@ onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('C
 
 // Authoring view. A card's position never participates in the serialized step.
 function editable(step, other = {}) {
+  const instructionObject = typeof step !== 'string' && 'instruction' in step && Object.keys(step).length === 1
   if (typeof step === 'string') step = {instruction:step}
   const kind = 'script' in step || 'brief' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
   const describe = kind === 'script' ? 'brief' in step : !other.script
-  return {stepId:step.id || '', next_step:step.next_step || '', routes:Object.entries(step.routes || {}),
+  return {instructionObject, stepId:step.id || '', next_step:step.next_step || '', routes:Object.entries(step.routes || {}),
           modules:{...step.modules}, timeout_seconds:step.timeout_seconds ?? '',
           kind, title:step.title || '', text:step.instruction ?? step.python ?? other.text ?? '',
           brief:step.brief ?? other.brief ?? '', describe, passes:step.passes ?? 2, connectors:{},
@@ -359,14 +363,28 @@ function serialize(step) {
   if (step.inputs.trim()) result.inputs = inputNames(step)
   if (step.output.trim()) result.output = step.output.trim()
   if (step.verify !== null) result.verify = step.verify
-  return Object.keys(result).length === 1 && step.kind === 'instruction' ? step.text : result
+  return Object.keys(result).length === 1 && step.kind === 'instruction' && !step.instructionObject ? step.text : result
 }
 function definition() {
+  const steps = state.steps.map(serialize)
+  for (const card of state.cards) {
+    if (!card.children) continue
+    const header = {name:card.title.trim(), count:card.children.length}
+    if (card.text.trim()) header.instruction = card.text.trim()
+    const entry = steps[card.number - 1]
+    steps[card.number - 1] = {...(typeof entry === 'string' ? {instruction:entry} : entry), section:header}
+  }
   return {name:state.name, description:state.description, model_invocable:state.model_invocable,
-          steps:state.steps.map(serialize)}
+          steps}
 }
-const layoutData = () => ({snap:board.snap, lines:board.style,
-  layout:state.steps.map(({point, connectors}) => ({...point, ...connectors}))})
+const position = ({point, connectors}) => ({...point, ...connectors})
+function layoutData() {
+  const layout = state.steps.map(position)
+  for (const card of state.cards) {
+    if (card.children) layout[card.number - 1].section = position(card)
+  }
+  return {snap:board.snap, lines:board.style, layout}
+}
 
 // Keep hidden text on its card through reorder, checkpoints and restore. Only the selected source enters the plan.
 function alternateText(step) {
@@ -381,10 +399,95 @@ function draftData() {
 }
 
 const stepCount = n => n + (n === 1 ? ' step' : ' steps')
-const stepName = (step, i) => step.title.trim() || (step.kind === 'script' ? 'step-' + (i+1) + '.py' : step.text.trim().split('\n')[0] || 'Untitled step')
-const current = () => state.steps[selected]
+const stepName = (step, i) => step.title.trim() || (step.children ? 'Untitled section' :
+  step.kind === 'script' ? 'step-' + (i+1) + '.py' : step.text.trim().split('\n')[0] || 'Untitled step')
+const current = () => board.steps[selected]
+const selectedSection = () => selected < 0 ? state.inside : current()?.children ? current() : null
+const activeIndex = () => (current()?.number || 0) - 1
+const owner = step => state.cards.find(card => card.children?.includes(step))
 
-function openSkill(data, index = -1) {
+// The main board has one proxy per section. The runner and test suite still see only real steps.
+function sectionCard(children, header) {
+  return {kind:'section', title:header.name, text:header.instruction || '', children, connectors:{},
+    get number() { return this.children[0].number },
+    get stepId() { return this.children[0].stepId },
+    get next_step() { return this.children.at(-1).next_step },
+    get routes() { return this.children.at(-1).routes }}
+}
+
+function numberSteps() {
+  state.steps = state.cards.flatMap(card => card.children || [card])
+  state.steps.forEach((step, i) => { step.number = i + 1 })
+}
+
+function loadBoards(original, layout) {
+  state.cards = []
+  state.inside = null
+  for (let i = 0; i < original.length; i++) {
+    const header = original[i].section
+    if (!header) {
+      state.cards.push(state.steps[i])
+      continue
+    }
+    const children = state.steps.slice(i, i + header.count)
+    state.cards.push(sectionCard(children, header))
+    i += header.count - 1
+  }
+  numberSteps()
+  const positions = state.cards.map(card => {
+    const point = layout?.[card.number - 1]
+    return card.children ? point?.section ?? point : point
+  })
+  board.load(state.cards, positions, state.snap, state.lines)
+  for (const card of state.cards) {
+    if (card.children) board.place(card.children, card.children.map(s => layout?.[s.number - 1]))
+  }
+  navigation()
+}
+
+function navigation() {
+  const inside = state.inside
+  id('section-path').hidden = id('to-parent').hidden = !inside
+  id('section-crumb').textContent = inside?.title.trim() || 'Untitled section'
+  id('name-crumb').title = inside ? 'Back to the main plan' : 'Show skill details'
+  id('add-section').hidden = Boolean(inside)
+  id('open-inspector').title = inside ? 'Show section details' : 'Show skill details'
+  id('open-inspector').setAttribute('aria-label', id('open-inspector').title)
+}
+
+function switchBoard(section, index = -1, focus = false) {
+  if (state.inside !== section) {
+    const previous = state.inside || state
+    previous.camera = board.camera()
+    state.inside = section
+    const cards = section?.children || state.cards
+    board.load(cards, cards.map(position), board.snap, board.style, (section || state).camera)
+    navigation()
+  }
+  selectStep(index, focus)
+}
+
+function chooseCard(index, focus) {
+  const card = board.steps[index]
+  if (card?.children) return switchBoard(card, -1, true)
+  selectStep(index, focus, true)
+}
+
+function backToPlan() {
+  const index = state.cards.indexOf(state.inside)
+  switchBoard(null, index)
+  id('cards').children[index]?.focus({preventScroll:true})
+}
+
+function locateStep(index, target = 'step') {
+  const step = state.steps[index]
+  const section = owner(step) || null
+  if (section && target === 'parent') return switchBoard(null, state.cards.indexOf(section))
+  const cards = section?.children || state.cards
+  switchBoard(section, section && target === 'section' ? -1 : cards.indexOf(step))
+}
+
+function openSkill(data, index = -1, target = 'step') {
   state = data
   dirty = showErrors = false
   if (data.mode !== 'edit') return preview()
@@ -400,8 +503,8 @@ function openSkill(data, index = -1) {
   id('name').title = data.installed ? 'The first save fixes the folder name.' : ''
   id('description').value = data.description
   id('model_invocable').value = data.model_invocable === false ? 'manual' : 'auto'
-  board.load(state.steps, data.layout, data.snap, data.lines)
-  selectStep(index)
+  loadBoards(original, data.layout)
+  locateStep(index, target)
   saveStatus()
   validationStatus()
   if (data.id) checkPlan()
@@ -466,14 +569,22 @@ function validationStatus() {
   const folder = state.installed || plan?.slug
   const root = library.root.replace(/[\\/]$/, '')
   id('target').textContent = folder ? root + separator + folder : library.root
-  board.highlight(selected, invalid && showErrors ? plan.step - 1 : -1)
+  board.highlight(selected, invalidCard())
   displayProblem()
+}
+
+function invalidCard() {
+  if (!showErrors || !plan?.step) return -1
+  const step = state.steps[plan.step - 1]
+  return board.steps.findIndex(card => card === step || card.children?.includes(step))
 }
 
 function displayProblem() {
   const problem = id('problem')
-  const step = plan?.step ? plan.step - 1 : -1
-  problem.hidden = !plan?.error || !showErrors || step !== selected
+  const header = plan?.field?.startsWith('section-')
+  const visible = header ? selectedSection()?.number === plan.step : plan?.step ? invalidCard() === selected && selected >= 0 :
+    !state.inside && selected < 0
+  problem.hidden = !plan?.error || !showErrors || !visible
   document.querySelectorAll('[aria-invalid]').forEach(element => element.removeAttribute('aria-invalid'))
   if (problem.hidden) return
   problem.textContent = plan.error
@@ -493,7 +604,7 @@ async function checkPlan(explicit = false) {
     validationStatus()
     if (!plan.error) return true
     if (explicit) {
-      selectStep(plan.step ? plan.step - 1 : -1)
+      locateStep(plan.step ? plan.step - 1 : -1, plan.field?.startsWith('section-') ? 'section' : 'step')
       id(plan.field === 'python' ? 'instruction' : plan.field)?.focus()
     }
   } catch (error) {
@@ -508,46 +619,74 @@ onClick('validation', () => perform(async () => {
   notify(planLabel() + inputs + '. Preview to inspect the files.')
 }))
 
-function orderList() {
-  const rows = state.steps.map((step, i) => {
+function orderList(section) {
+  const cards = section?.children || state.cards
+  const rows = cards.map((step, i) => {
     const li = el('li')
     const button = el('button', step.kind)
-    button.append(el('span', 'emblem', String(i+1)), el('span', 'order-title', stepName(step, i)), icon('right'))
-    button.onclick = () => selectStep(i, true, true)
+    const badge = step.children ? labeled('emblem', 'folder', '') : el('span', 'emblem', String(step.number))
+    button.append(badge, el('span', 'order-title', stepName(step, step.number-1)), icon('right'))
+    if (step.children) button.querySelector('.order-title').append(el('small', '', stepCount(step.children.length)))
+    button.onclick = () => section && section !== state.inside ? switchBoard(section, i, true) : chooseCard(i, true)
     li.append(button)
     return li
   })
   id('order').replaceChildren(...rows)
-  id('step-count').textContent = stepCount(rows.length)
+  id('step-count').textContent = stepCount(section ? cards.length : state.steps.length)
+}
+
+function sectionDetails(section, focus) {
+  id('section-name').value = section.title
+  id('section-instruction').value = section.text
+  id('open-section').hidden = Boolean(state.inside)
+  const last = section.children.at(-1)
+  const next = last.next_step ? state.steps.find(s => s.stepId === last.next_step) : state.steps[last.number]
+  const target = next && (owner(next) || next)
+  id('section-resume').textContent = last.routes.length ? 'Step ' + last.number + ' chooses the next path by result.' :
+    target ? 'Continues at ' + cardRank(target) + ' · ' + stepName(target, target.number-1).slice(0,48) :
+    last.next_step && last.next_step !== 'END' ? 'Check the last step’s destination.' : 'Finishes the skill.'
+  orderList(section)
+  if (focus) id('section-name').focus()
 }
 
 function selectStep(index, focus = false, trace = false) {
   selected = index
-  const skill = index < 0
+  const step = current()
+  const section = selectedSection()
+  const skill = index < 0 && !section
   id('open-inspector').hidden = true
   id('inspector').hidden = false
-  id('details').hidden = id('step-fields').hidden = id('step-actions').hidden = skill
+  id('details').hidden = skill
+  id('details').title = !state.inside ? 'Show skill details' : section ? 'Back to the main plan' : 'Show section details'
+  id('details').setAttribute('aria-label', id('details').title)
+  id('step-actions').hidden = index < 0
+  id('section-fields').hidden = !section
+  id('step-fields').hidden = skill || Boolean(section)
+  id('order-panel').hidden = !id('step-fields').hidden
   id('skill-fields').hidden = id('destination').hidden = !skill
-  id('add').disabled = state.steps.length >= 50
-  id('panel-heading').textContent = skill ? 'Skill details' : 'Step ' + (index + 1) + ' of ' + state.steps.length
+  id('add').disabled = id('add-section').disabled = state.steps.length >= 50
+  id('panel-heading').textContent = skill ? 'Skill details' : section ? 'Section details' :
+    'Step ' + step.number + ' of ' + state.steps.length
   document.querySelector('.inspector-body').scrollTop = 0
-  board.highlight(index, showErrors && plan?.step ? plan.step - 1 : -1, trace)
+  board.highlight(index, invalidCard(), trace)
   displayProblem()
   if (skill) {
     orderList()
     if (focus) id('name').focus()
     return
   }
-  const step = current()
+  id('earlier').disabled = !index
+  id('later').disabled = index === board.steps.length - 1
+  id('remove').hidden = Boolean(section)
+  id('remove').disabled = board.steps.length === 1
+  id('ungroup').hidden = !section
+  if (index >= 0) board.reveal(index)
+  if (section) return sectionDetails(section, focus)
   stepSettings(step, index)
   for (const key of ['title','inputs','output','script','verify','brief']) id(key).value = step[key] ?? ''
   id('instruction').value = step.text
-  id('earlier').disabled = !index
-  id('later').disabled = index === state.steps.length - 1
-  id('remove').disabled = state.steps.length === 1
   setTypeView()
   bindings()
-  board.reveal(index)
   const script = step.kind === 'script'
   if (focus || !(script ? step.describe ? step.brief : step.script : step.text)) focusBody()
 }
@@ -564,24 +703,42 @@ function stepSettings(step, index) {
   routeSettings()
   moduleSettings()
   id('loop-settings').open = Boolean(step.loopStart)
-  id('loop_from').replaceChildren(new Option('Off', ''), ...state.steps.slice(0,index+1).map((s,i) =>
-    new Option(i === index ? 'This step only' : 'From ' + (i+1) + ' · ' + stepName(s,i).slice(0,32), i)))
+  const starts = board.steps.slice(0,index+1).filter(s => !s.children)
+  id('loop_from').replaceChildren(new Option('Off', ''), ...starts.map(s =>
+    new Option(s === step ? 'This step only' : 'From ' + s.number + ' · ' + stepName(s,s.number-1).slice(0,32), s.number-1)))
+  if (step.loopStart && !starts.includes(step.loopStart))
+    id('loop_from').add(new Option('Outside this board · choose again', step.loopStart.number-1))
   id('loop_from').value = step.loopStart ? state.steps.indexOf(step.loopStart) : ''
   id('passes').value = step.passes
   loopLabel()
-  id('connection').hidden = state.steps.length === 1
+  id('connection').hidden = board.steps.length === 1
   id('to-card').hidden = index === 0
-  id('from-card').hidden = index === state.steps.length - 1
+  id('from-card').hidden = index === board.steps.length - 1
   for (const key of ['incoming','outgoing','line']) id(key).value = step.connectors[key] || ''
   lineLabel()
+  id('group-settings').hidden = Boolean(state.inside)
+  id('group-settings').open = false
+  const ends = []
+  for (const card of board.steps.slice(index)) {
+    if (card.children) break
+    ends.push(new Option(card === step ? 'This step only' : 'Step ' + card.number + ' · ' +
+      stepName(card,card.number-1).slice(0,32), ends.length + 1))
+  }
+  id('group-end').replaceChildren(...ends)
 }
 
 function destinations(select, value, prompt) {
-  const names = new Set(state.steps.map(s => s.stepId).filter(Boolean))
-  names.add('END')
+  const canLeave = !state.inside || current() === board.steps.at(-1)
+  const targets = state.inside ? [...board.steps] : []
+  if (canLeave) targets.push(...state.cards.filter(s => s !== state.inside))
+  const names = new Set(targets.map(s => s.stepId).filter(Boolean))
+  if (canLeave) names.add('END')
   if (value) names.add(value)
-  select.replaceChildren(new Option(prompt, ''), ...Array.from(names, name =>
-    new Option(name === 'END' ? 'Finish' : name, name)))
+  select.replaceChildren(new Option(prompt, ''), ...Array.from(names, name => {
+    const card = targets.find(s => s.stepId === name)
+    const title = card?.children ? card.title + ' · ' + name : name
+    return new Option(name === 'END' ? 'Finish' : title, name)
+  }))
   select.value = value
 }
 
@@ -683,7 +840,7 @@ function loopLabel() {
 }
 
 function lineLabel() {
-  const style = selected === state.steps.length-1 ? '' : current().connectors.line || board.style
+  const style = selected === board.steps.length-1 ? '' : current().connectors.line || board.style
   id('line-label').textContent = style
 }
 
@@ -722,13 +879,14 @@ onClick('write', () => scriptMode(false))
 function lockEditor(locked) {
   id('editor').inert = locked
   id('name-crumb').disabled = locked || id('editor').hidden
+  id('section-crumb').disabled = locked || id('editor').hidden
   for (const button of id('editor-actions').querySelectorAll('button')) button.disabled = locked
 }
 
 onClick('sync', () => perform(async () => {
   if (dirty) return notify('Save your edits before importing.', true)
   if (!discardTestEdits()) return
-  const index = selected
+  const index = activeIndex()
   lockEditor(true)
   id('save-state').textContent = 'Importing scripts…'
   let imported
@@ -768,7 +926,7 @@ function setTypeView() {
 
 function bindings() {
   const active = inputNames(current())
-  const available = state.steps.slice(0, selected).map(s => s.output.trim()).filter(Boolean)
+  const available = state.steps.slice(0, activeIndex()).map(s => s.output.trim()).filter(Boolean)
   const buttons = available.map(name => {
     const use = el('button')
     use.append(icon(active.includes(name) ? 'check' : 'plus'), name)
@@ -786,7 +944,7 @@ function bindings() {
   const external = active.filter(name => name && !available.includes(name))
   const producer = state.steps.findIndex(step => external.includes(step.output.trim()))
   if (producer >= 0) {
-    id('input-hint').textContent = producer === selected ? 'Use different names for the input and output.' :
+    id('input-hint').textContent = producer === activeIndex() ? 'Use different names for the input and output.' :
       'Step ' + (producer + 1) + ' produces “' + state.steps[producer].output.trim() + '”. Move this step after it.'
     return
   }
@@ -796,6 +954,7 @@ function bindings() {
 }
 
 function changeStructure(index) {
+  numberSteps()
   board.structure(index)
   selectStep(index, true)
   markChanged()
@@ -803,11 +962,12 @@ function changeStructure(index) {
 
 function reorder(delta) {
   const next = selected + delta
-  const proposed = [...state.steps]
+  const proposed = [...board.steps]
   proposed.splice(next, 0, ...proposed.splice(selected, 1))
-  if (proposed.some((s,i) => s.loopStart && proposed.indexOf(s.loopStart) > i))
+  const order = proposed.flatMap(card => card.children || [card])
+  if (order.some((s,i) => s.loopStart && order.indexOf(s.loopStart) > i))
     return notify('Change the loop start before moving this step.', true)
-  state.steps.splice(next, 0, ...state.steps.splice(selected, 1))
+  board.steps.splice(next, 0, ...board.steps.splice(selected, 1))
   changeStructure(next)
 }
 
@@ -816,18 +976,59 @@ onClick('later', () => reorder(1))
 onClick('remove', () => {
   if (state.steps.some(s => s !== current() && s.loopStart === current()))
     return notify('Change the loop start before removing this step.', true)
-  if (!confirm('Remove step ' + (selected+1) + ' from this skill?')) return
-  state.steps.splice(selected, 1)
-  changeStructure(Math.min(selected, state.steps.length - 1))
+  if (!confirm('Remove step ' + current().number + ' from this skill?')) return
+  board.steps.splice(selected, 1)
+  changeStructure(Math.min(selected, board.steps.length - 1))
 })
 onClick('add', () => {
   if (state.steps.length >= 50) return
-  state.steps.push(editable(''))
+  board.steps.push(editable(''))
   board.tool(false)
-  changeStructure(state.steps.length - 1)
+  changeStructure(board.steps.length - 1)
 })
-onClick('details', () => selectStep(-1))
-onClick('name-crumb', () => selectStep(-1, true))
+
+function createSection(index, count) {
+  const children = count ? state.cards.slice(index, index + count) : [editable('')]
+  let n = 1
+  while (state.cards.some(card => card.children && card.title.trim().toLowerCase() === 'section ' + n)) n++
+  const card = sectionCard(children, {name:'Section ' + n})
+  if (count) card.point = children[0].point
+  else board.place(children)
+  state.cards.splice(index, count, card)
+  numberSteps()
+  board.structure(index)
+  switchBoard(card, -1, true)
+  id('section-name').select()
+  markChanged()
+}
+
+onClick('add-section', () => createSection(state.cards.length, 0))
+onClick('group', () => createSection(selected, Number(id('group-end').value)))
+onClick('open-section', () => switchBoard(current(), -1, true))
+onClick('to-parent', backToPlan)
+onClick('section-crumb', () => selectStep(-1, true))
+onClick('ungroup', () => {
+  const card = current()
+  if (card.text.trim() && !confirm('Remove the section instructions and keep all its steps in the main plan?')) return
+  const first = card.children[0].point
+  const occupied = state.cards.filter(s => s !== card)
+  for (const step of card.children) {
+    step.point = board.freePoint(card.point.x + step.point.x - first.x, card.point.y + step.point.y - first.y, occupied, false)
+    occupied.push(step)
+  }
+  state.cards.splice(selected, 1, ...card.children)
+  changeStructure(selected)
+})
+for (const [field, key] of [['section-name', 'title'], ['section-instruction', 'text']]) {
+  id(field).oninput = e => {
+    const section = state.inside || current()
+    section[key] = e.target.value
+    navigation()
+    markChanged()
+  }
+}
+onClick('details', () => selected < 0 && state.inside ? backToPlan() : selectStep(-1))
+onClick('name-crumb', () => state.inside ? backToPlan() : selectStep(-1, true))
 onClick('open-inspector', () => selectStep(-1))
 onClick('collapse', () => {
   id('inspector').hidden = true
@@ -851,6 +1052,9 @@ id('model_invocable').onchange = e => {
 }
 id('name').onkeydown = e => {
   if (e.key === 'Enter') selectStep(0, true)
+}
+id('section-name').onkeydown = e => {
+  if (e.key === 'Enter') switchBoard(state.inside || current(), 0, true)
 }
 for (const field of ['title', 'instruction', 'inputs', 'output', 'script', 'verify', 'brief']) {
   id(field).oninput = e => {
@@ -1005,6 +1209,8 @@ function preview() {
   content.replaceChildren()
   if (done) content.textContent = 'Your draft is saved locally. Return to the board to edit or save the skill folder.'
   else {
+    if (state.section) content.append(labeled('kind section','folder',state.section))
+    if (state.section_instruction) content.append(el('p','hint',state.section_instruction))
     if (state.passes > 1) content.append(el('p', 'hint', 'Pass ' + state.visit + ' of ' + state.passes))
     if (state.inputs.length) content.append(el('p', 'hint', 'Inputs: ' + state.inputs.join(', ')))
     content.append(el(state.script ? 'pre' : 'p', '', state.script || state.instruction))
@@ -1093,10 +1299,12 @@ function previousCards(steps) {
 function retainedLayout(cards) {
   const retained = cards.filter(Boolean)
   if (!retained.length) return null
-  let right = Math.max(...retained.map(card => card.point.x))
-  const y = retained.at(-1).point.y
+  const layout = layoutData().layout
+  const visible = retained.map(step => owner(step) || step)
+  let right = Math.max(...visible.map(card => card.point.x))
+  const y = visible.at(-1).point.y
   return cards.map(card => {
-    if (card) return {...card.point, ...card.connectors}
+    if (card) return layout[card.number - 1]
     right += CARD.width + GAP.x
     return board.point(right, y)
   })
@@ -1105,7 +1313,9 @@ function retainedLayout(cards) {
 function refreshBoard(data) {
   if (state.mode !== 'edit' || data.mode !== 'edit') return openSkill(data)
   const cards = previousCards(data.steps)
-  const index = selected < 0 ? -1 : cards.indexOf(current())
+  const section = selectedSection()
+  const target = !section ? 'step' : state.inside ? 'section' : 'parent'
+  const index = cards.indexOf(section ? section.children[0] : current())
   const layout = data.layout ?? retainedLayout(cards)
   const collapsed = id('inspector').hidden
   const inspector = document.querySelector('.inspector-body')
@@ -1116,7 +1326,7 @@ function refreshBoard(data) {
     [field.selectionStart, field.selectionEnd, field.selectionDirection]
   const fieldScroll = field && [field.scrollLeft, field.scrollTop]
   const {x, y, zoom, fitted, pan} = board
-  openSkill({...data, layout}, index)
+  openSkill({...data, layout}, index, target)
   if (collapsed) id('collapse').click()
   for (const [section, open] of sections) section.open = open
   if (range && field.isConnected) {
@@ -1241,7 +1451,7 @@ perform(initialize)
       lockEditor(false)
     }
     dialog.showModal()
-    if (selected > 0) id('mock-steps').children[selected]?.scrollIntoView({block:'nearest'})
+    if (activeIndex() > 0) id('mock-steps').children[activeIndex()]?.scrollIntoView({block:'nearest'})
   }))
 
   function message(text = hint, error = false) {
@@ -1382,7 +1592,7 @@ perform(initialize)
     steps.replaceChildren()
     for (const [key, card] of cards) {
       const block = el('details', 'mock-card ' + card.step.kind)
-      block.open = card.index === Math.max(0, selected)
+      block.open = card.index === Math.max(0, activeIndex())
       block.append(cardSummary(card))
       card.body = el('div', 'mock-responses')
       block.append(card.body)

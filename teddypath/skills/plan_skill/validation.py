@@ -1,5 +1,6 @@
 """Validate a complete plan without importing any user-provided source."""
 import ast
+from dataclasses import dataclass
 import keyword
 import re
 import sys
@@ -7,10 +8,17 @@ from typing import Final
 
 from ...runner import IDENTIFIER, Transition, routing, transitions
 from ...shared.python_source import checked_module
-from ..definition import Fields, Problem
+from ..definition import Fields, Problem, section_ranges
 
 
 NAME: Final = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,47}")
+
+
+@dataclass(frozen=True, slots=True)
+class Workflow:
+    inputs: list[str]
+    links: list[Transition]
+    sections: dict[int, range]
 
 
 def _imports(node: ast.AST) -> list[str]:
@@ -99,11 +107,29 @@ def _reachable(links: list[Transition], omit: int = -1, start: int = 0) -> set[i
     return seen
 
 
-def _paths(steps: list[Fields]) -> list[Transition]:
+def _boundaries(steps: list[Fields], links: list[Transition], sections: dict[int, range]) -> None:
+    for index, link in enumerate(links):
+        scope = sections.get(index)
+        start = steps[index].get("loop_from", index + 1) - 1
+        if sections.get(start) != scope:
+            raise Problem("Start and end a fixed loop on the same board.", "loop_from", index + 1)
+        for target in link.choices.values() or [link.following]:
+            destination = sections.get(target)
+            if destination == scope:
+                continue
+            if scope is not None and index != scope.stop - 1:
+                raise Problem("Only the last step can leave a section.", "routes", index + 1)
+            if destination is not None and target != destination.start:
+                raise Problem("Enter a section at its first step.", "routes", index + 1)
+
+
+def _paths(steps: list[Fields], sections: dict[int, range]) -> list[Transition]:
     try:
         links = transitions([routing(step) for step in steps], any("passes" in step for step in steps))
     except ValueError as error:
         raise Problem(str(error), "routes") from error
+    if sections:
+        _boundaries(steps, links, sections)
     reachable = _reachable(links)
     if len(steps) not in reachable:
         raise Problem("Add a route that finishes the skill.", "routes")
@@ -115,12 +141,13 @@ def _paths(steps: list[Fields]) -> list[Transition]:
     return links
 
 
-def validate(steps: list[Fields], description: str) -> list[str]:
+def validate(steps: list[Fields], description: str) -> Workflow:
     """Validate the complete plan and identify inputs supplied by the caller."""
     if re.search("[<>]", description):
         raise Problem("Remove angle brackets from the description.", "description")
     modules = _module_names(steps)
-    links = _paths(steps)
+    sections = section_ranges(steps)
+    links = _paths(steps, sections)
     last_end = 0
     producers: dict[str, int] = {}
     for number, step in enumerate(steps, 1):
@@ -145,4 +172,4 @@ def validate(steps: list[Fields], description: str) -> list[str]:
                 raise Problem(f"“{name}” must be produced before this step. Check the step order.", "inputs", number)
             if name not in producers and name not in names:
                 names.append(name)
-    return names
+    return Workflow(names, links, sections)

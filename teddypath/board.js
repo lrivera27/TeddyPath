@@ -236,7 +236,7 @@ function spreadPorts(group) {
 
 // Decision sides slope inward by 26px from the center tip to the top or bottom.
 function portInset(step, dy) {
-  return step.routes.length ? Math.abs(dy)*26/(CARD.height/2) : 0
+  return step.routes.length && !step.children ? Math.abs(dy)*26/(CARD.height/2) : 0
 }
 
 function outsidePath(x, y, u, v, {exit,entry,row}, straight) {
@@ -330,21 +330,45 @@ function flowLink({from, to, style, traced, motion, layered, route, exit, entry}
   return group
 }
 
-function cardContent(step, index, invalid, steps) {
+function sectionContent(section, invalid) {
+  const steps = section.children
+  const top = kindLabel('section')
+  top.append(el('span', 'rank', cardRank(section)))
+  const body = el('span', 'card-body')
+  const checks = steps.filter(s => s.verify !== null).length
+  const summary = stepCount(steps.length) + (checks ? ' · ' + checks + (checks === 1 ? ' check' : ' checks') : '')
+  body.append(el('strong', '', section.title.trim() || 'Untitled section'), el('span', 'snippet', summary))
+  const footer = el('span', 'port-info')
+  if (invalid) footer.append(labeled('warning', 'alert', 'Needs attention'))
+  else footer.append(stepPreviewIcons(steps.slice(0,3).map(step => step.kind), steps.length))
+  const open = el('span', 'enter-section', 'Open')
+  open.append(icon('arrow'))
+  footer.append(open)
+  return [top, body, footer]
+}
+
+function cardRank(step) {
+  const number = String(step.number).padStart(2, '0')
+  if (!step.children || step.children.length === 1) return number
+  return number + '–' + String(step.children.at(-1).number).padStart(2, '0')
+}
+
+function cardContent(step, invalid) {
+  if (step.children) return sectionContent(step, invalid)
   const top = kindLabel(step.kind)
   if (step.routes?.length) top.append(labeled('repeat', 'line', String(step.routes.length)))
   if (step.loopStart) {
-    const start = steps.indexOf(step.loopStart) + 1
-    top.append(labeled('repeat', 'loop', (start === index+1 ? '' : start + '–' + (index+1) + ' ') + '×' + step.passes))
+    const start = step.loopStart.number
+    top.append(labeled('repeat', 'loop', (start === step.number ? '' : start + '–' + step.number + ' ') + '×' + step.passes))
   }
-  top.append(el('span', 'rank', String(index + 1).padStart(2, '0')))
+  top.append(el('span', 'rank', cardRank(step)))
   const body = el('span', 'card-body')
   const title = step.title.trim()
   const brief = step.kind === 'script' && step.describe
   const text = (brief ? step.brief : step.text).trim()
   const script = step.kind === 'script' && !brief
   const empty = script ? !step.script.trim() : !text
-  const first = brief ? 'Explain to agent' : script ? 'step-' + (index + 1) + '.py' : step.kind === 'python' ? 'Describe a task' : 'Write an instruction'
+  const first = brief ? 'Explain to agent' : script ? 'step-' + step.number + '.py' : step.kind === 'python' ? 'Describe a task' : 'Write an instruction'
   const lines = step.script.trim().split('\n').length
   const description = script ? (title ? first + ' · ' : '') + lines + (lines === 1 ? ' line' : ' lines') : text
   if (!title && !script && text) body.classList.add('no-title')
@@ -423,7 +447,7 @@ class Board {
     new ResizeObserver(() => this.resize()).observe(this.viewport)
   }
 
-  load(steps, layout, snap = false, style = 'curved') {
+  load(steps, layout, snap = false, style = 'curved', camera = null) {
     this.snap = snap
     this.style = id('lines').value = style
     id('snap').setAttribute('aria-pressed', snap)
@@ -431,17 +455,15 @@ class Board {
     this.selected = this.invalid = -1
     this.traceStart = null
     this.tool(false)
-    this.arrange()
-    if (layout) {
-      this.custom = steps.some(({point}, i) => point.x !== layout[i].x || point.y !== layout[i].y)
-      steps.forEach((step, i) => {
-        const {x,y,...connectors} = layout[i]
-        step.point = {x,y}
-        step.connectors = connectors
-      })
-    }
+    this.custom = this.place(steps, layout)
     this.draw()
-    this.fit()
+    if (!camera || camera.fitted) return this.fit()
+    Object.assign(this, camera)
+    this.transform()
+  }
+
+  camera() {
+    return {x:this.x, y:this.y, zoom:this.zoom, fitted:this.fitted}
   }
 
   point(x, y, snap = this.snap) {
@@ -451,11 +473,33 @@ class Board {
   }
 
   arrange() {
-    const pitch = this.point(CARD.width + GAP.x, CARD.height + GAP.y)
-    const targets = destinationsFor(this.steps)
-    const points = isSequence(targets) ? arrangement(this.steps.length, pitch) : branchArrangement(targets, pitch)
-    this.steps.forEach((step, i) => { step.point = this.point(points[i].x, points[i].y) })
+    this.place(this.steps)
     this.custom = false
+  }
+
+  place(steps, layout) {
+    const pitch = this.point(CARD.width + GAP.x, CARD.height + GAP.y)
+    const targets = destinationsFor(steps)
+    const points = isSequence(targets) ? arrangement(steps.length, pitch) : branchArrangement(targets, pitch)
+    let custom = false
+    steps.forEach((step, i) => {
+      step.point = this.point(points[i].x, points[i].y)
+      if (!layout?.[i]) return
+      const {x,y,section,...connectors} = layout[i]
+      if (x !== step.point.x || y !== step.point.y) custom = true
+      step.point = {x,y}
+      step.connectors = connectors
+    })
+    return custom
+  }
+
+  freePoint(x, y, occupied, snap = this.snap) {
+    const point = this.point(x, y, snap)
+    const pitch = CARD.height + GAP.y
+    const direction = point.y + pitch * occupied.length > 1e6 ? -1 : 1
+    while (occupied.some(s => s.point && Math.abs(s.point.x - point.x) < CARD.width + 10 &&
+           Math.abs(s.point.y - point.y) < CARD.height + 10)) point.y += direction * pitch
+    return this.point(point.x, point.y, snap)
   }
 
   // Adding a card must not reset a hand-arranged map.
@@ -465,10 +509,7 @@ class Board {
     const last = this.steps.at(-1)
     if (!last.point) {
       const previous = this.steps.at(-2).point
-      const point = {x: previous.x + CARD.width + GAP.x, y: previous.y}
-      while (this.steps.some(s => s.point && Math.abs(s.point.x - point.x) < CARD.width + 10 &&
-              Math.abs(s.point.y - point.y) < CARD.height + 10)) point.y += CARD.height + GAP.y
-      last.point = this.point(point.x, point.y)
+      last.point = this.freePoint(previous.x + CARD.width + GAP.x, previous.y, this.steps)
     }
     this.selected = selected
     this.invalid = -1
@@ -493,15 +534,17 @@ class Board {
   renderCard(i, button = id('cards').children[i]) {
     const step = this.steps[i]
     button.className = 'card ' + step.kind
-    button.classList.toggle('decision', step.routes.length > 0)
-    button.classList.toggle('blank', !(step.kind === 'script' ? step.describe ? step.brief : step.script : step.text).trim())
+    button.classList.toggle('decision', !step.children && step.routes.length > 0)
+    button.classList.toggle('blank', !step.children && !(step.kind === 'script' ? step.describe ? step.brief : step.script : step.text).trim())
     button.classList.toggle('selected', this.selected === i)
     button.classList.toggle('invalid', this.invalid === i)
     button.setAttribute('aria-pressed', this.selected === i)
     const routing = step.routes.length ? ', branches by result' : ''
-    button.setAttribute('aria-label', 'Step ' + (i + 1) + ', ' + kinds[step.kind].label + routing + ', ' + stepName(step, i))
+    const label = step.children ? 'Open section, ' + step.title + ', ' + stepCount(step.children.length) :
+      'Step ' + step.number + ', ' + kinds[step.kind].label + routing + ', ' + stepName(step, step.number - 1)
+    button.setAttribute('aria-label', label)
     button.style.transform = 'translate(' + step.point.x + 'px,' + step.point.y + 'px)'
-    button.replaceChildren(...cardContent(step, i, this.invalid === i, this.steps))
+    button.replaceChildren(...cardContent(step, this.invalid === i))
   }
 
   lines() {

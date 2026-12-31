@@ -1,6 +1,6 @@
 """Authoring fields shared by draft loading, file planning and preview."""
 import re
-from typing import Final, TypedDict
+from typing import Final, NotRequired, Sequence, TypedDict
 import unicodedata
 
 from ..runner import MAX_PASSES, routing, timeout_seconds, visits
@@ -11,8 +11,14 @@ MAX_SCRIPT_BYTES: Final = 65_536
 MAX_STEP_TEXT_CHARS: Final = 4_000
 STEP_FIELDS: Final = {
     "instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from",
-    "id", "next_step", "routes", "timeout_seconds", "modules",
+    "id", "next_step", "routes", "timeout_seconds", "modules", "section",
 }
+
+
+class Section(TypedDict):
+    name: str
+    count: int
+    instruction: NotRequired[str]
 
 
 class Fields(TypedDict, total=False):
@@ -31,6 +37,7 @@ class Fields(TypedDict, total=False):
     routes: dict[str, str]
     timeout_seconds: int
     modules: dict[str, str]
+    section: Section
 
 
 # Keep the original plain instruction and {"python": task} drafts intact.
@@ -98,8 +105,44 @@ def _binding(value: object, field: str, number: int) -> str:
     return value.strip()
 
 
+def _section(value: object, number: int) -> Section:
+    if not isinstance(value, dict) or value.keys() - {"name", "count", "instruction"}:
+        raise Problem("Provide a section name and step count.", "section-name", number)
+    name: object = value.get("name")
+    count: object = value.get("count")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not name.strip().isprintable():
+        raise Problem("Enter a section name on one line (1–80 characters).", "section-name", number)
+    if type(count) is not int or not 1 <= count <= MAX_STEPS:
+        raise Problem("A section needs at least one step.", "section-name", number)
+    section: Section = {"name": name.strip(), "count": count}
+    if "instruction" in value:
+        section["instruction"] = _text(value["instruction"], MAX_STEP_TEXT_CHARS, "section-instruction", number)
+    return section
+
+
+def section_ranges(steps: Sequence[Step]) -> dict[int, range]:
+    """Only the first step carries a header. Every step keeps its original execution slot."""
+    scopes: dict[int, range] = {}
+    names: set[str] = set()
+    for index, step in enumerate(steps):
+        if isinstance(step, str) or "section" not in step:
+            continue
+        section = step["section"]
+        span = range(index, index + section["count"])
+        if index in scopes or span.stop > len(steps):
+            raise Problem("Sections cannot overlap or extend past the last step.", "section-name", index + 1)
+        name = section["name"].casefold()
+        if name in names:
+            raise Problem("Choose a different name for each section.", "section-name", index + 1)
+        names.add(name)
+        scopes.update(dict.fromkeys(span, span))
+    return scopes
+
+
 def _options(entry: dict[str, object], number: int) -> Fields:
     fields: Fields = {}
+    if "section" in entry:
+        fields["section"] = _section(entry["section"], number)
     try:
         route = routing(entry)
     except ValueError as error:
@@ -170,6 +213,7 @@ def definition(data: dict[str, object]) -> Definition:
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_STEPS:
         raise Problem(f"Provide 1–{MAX_STEPS} steps.", "steps")
     steps = [_step(entry, number) for number, entry in enumerate(entries, 1)]
+    section_ranges(steps)
     return {"name": name, "description": description.strip(), "model_invocable": model_invocable, "steps": steps}
 
 

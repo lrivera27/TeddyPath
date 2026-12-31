@@ -49,10 +49,13 @@ function stepPreview(draft, index, previous) {
   const source = step.kind === 'script' && !step.describe
   const body = source ? step.script : step.kind === 'script' ? step.brief : step.text
   const info = [step.kind === 'script' && step.describe ? 'Instructions for agent' : kinds[step.kind].label]
+  if (raw.section) info.unshift('Section ' + raw.section.name + ' · ' + stepCount(raw.section.count))
   if (step.inputs) info.push('Inputs ' + step.inputs)
   if (step.output) info.push('Output ' + step.output)
   if (raw.passes) info.push('Repeat from ' + raw.loop_from + ' ×' + raw.passes)
-  details.append(el('div','hint',info.join(' · ')), el(source ? 'pre' : 'div','version-text', body || 'Empty step'))
+  details.append(el('div','hint',info.join(' · ')))
+  if (raw.section?.instruction) details.append(el('div', 'version-text', raw.section.instruction))
+  details.append(el(source ? 'pre' : 'div','version-text', body || 'Empty step'))
   if (step.verify !== null) details.append(el('b','','Python check'),el('pre','version-text',step.verify))
   const other = draft.alternates?.[index]
   if (other?.script) details.append(el('b', '', 'Python code · draft only'), el('pre', 'version-text', other.script))
