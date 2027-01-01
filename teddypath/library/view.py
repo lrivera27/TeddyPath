@@ -28,6 +28,8 @@ def view(skill: Skill) -> dict[str, object]:
     if folder is not None:
         header = fields_for(skill["steps"][folder.start])["section"]
         result.update(section=header["name"], section_instruction=header.get("instruction", ""))
+    if "tools" in step:
+        result["tools"] = step["tools"]
     return result
 
 

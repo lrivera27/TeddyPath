@@ -1,0 +1,28 @@
+[
+  {
+    "title": "List running builds",
+    "script": "from shared.builds import list_builds\n\nprint(list_builds())\n",
+    "modules": {
+      "builds": "from dataclasses import dataclass\nfrom typing import Final\n\n\n@dataclass(frozen=True)\nclass Build:\n    name: str\n    status: str\n\n\nRUNNING: Final[dict[str, Build]] = {\n    '842': Build('Windows', 'Testing the installer. 38 of 50 checks passed so far.'),\n    '843': Build('Linux', 'Packaging the release. All tests passed.'),\n}\n\n\ndef list_builds() -> str:\n    return '\\n'.join(f'#{key} {build.name}' for key, build in RUNNING.items())\n"
+    },
+    "output": "builds"
+  },
+  {
+    "title": "Investigate builds",
+    "instruction": "Answer the user's question using the available build information.",
+    "inputs": ["builds"],
+    "tools": [
+      {
+        "name": "build_details",
+        "description": "Get a build's current stage.",
+        "arguments": ["build_id"],
+        "script": "import sys\nfrom shared.builds import Build, RUNNING\n\nbuild: Build | None = RUNNING.get(sys.argv[1])\nif build is None:\n    sys.exit('No matching running build.')\nprint(f'{build.name} — {build.status}')\n"
+      },
+      {
+        "name": "refresh",
+        "description": "Refresh running builds.",
+        "script": "from shared.builds import list_builds\n\nprint(list_builds())\n"
+      }
+    ]
+  }
+]

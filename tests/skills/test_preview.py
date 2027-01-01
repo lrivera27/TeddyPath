@@ -2,8 +2,80 @@ from pathlib import Path
 import tomllib
 
 from teddypath.library import Library
+from teddypath.skills.definition import ToolFields
 
 from .fixture import COUNT, POSITIVE, SkillLibrary, folder_bytes
+
+
+class ToolPreviewTests(SkillLibrary):
+    def setUp(self) -> None:
+        super().setUp()
+        self.tool: ToolFields = {"name": "count", "description": "Count the words in a file.",
+                                 "arguments": ["document"], "script": COUNT}
+        self.review: dict[str, object] = {"instruction": "Review a document.", "tools": [self.tool]}
+        self.draft = self.library.change("create", {
+            "name": "Notes", "steps": ["Start", self.review], "preview": True,
+        })
+
+    def test_reopened_preview_exposes_only_the_tools_of_the_visible_instruction(self) -> None:
+        # Arrange
+        first = self.library.change("start", self.draft)
+        sut = Library(self.profile)
+
+        # Act
+        second = sut.change("complete", first)
+
+        # Assert
+        self.assertNotIn("tools", first)
+        self.assertEqual(second["tools"], [self.tool])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_tool_is_a_bundled_file_with_a_matching_source_copy(self) -> None:
+        # Arrange
+        sut = self.library
+        saved = sut.change("save", self.draft)
+        root = self.folder / "notes"
+
+        # Act
+        preview = sut.change("files", saved)
+
+        # Assert
+        contents = preview["contents"]
+        assert isinstance(contents, dict)
+        tools: list[dict[str, str]] = tomllib.loads(contents["skill.toml"])["steps"][1]["tools"]
+        self.assertEqual(tools[0]["source"], COUNT)
+        self.assertEqual(contents[tools[0]["execute"]], COUNT)
+        self.assertEqual((root / tools[0]["execute"]).read_bytes(), COUNT.encode("utf-8"))
+
+    def test_removing_a_tool_republishes_without_stale_files_and_preserves_history(self) -> None:
+        # Arrange
+        sut = self.library
+        saved = sut.change("save", self.draft)
+        removed = sut.change("save", dict(saved, steps=["Start", "Review a document."]))
+        root = self.folder / "notes"
+
+        # Act
+        restored = Library(self.profile).change("restore", dict(removed, version=1))
+
+        # Assert
+        self.assertEqual(restored["steps"], ["Start", self.review])
+        self.assertNotIn("tools", (root / "skill.toml").read_text(encoding="utf-8"))
+        self.assertFalse((root / "scripts/tool-2-count.py").exists())
+
+    def test_tools_put_aside_on_a_script_card_stay_local_across_restarts(self) -> None:
+        # Arrange
+        inactive = [{}, {"text": "Review a document.", "tools": [self.tool]}]
+        saved = self.library.change("save", dict(self.draft, steps=["Start", {"script": "print(1)"}],
+                                                  alternates=inactive))
+        sut = Library(self.profile)
+
+        # Act
+        reopened = sut.change("inspect", saved)
+
+        # Assert
+        self.assertEqual(reopened["alternates"], inactive)
+        self.assertNotIn(COUNT.encode("utf-8"), folder_bytes(self.folder / "notes").values())
+        self.assertNotIn("tools", (self.folder / "notes/skill.toml").read_text(encoding="utf-8"))
 
 
 class LoopPreviewTests(SkillLibrary):

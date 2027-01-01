@@ -373,6 +373,12 @@ function cardRank(step) {
 function cardContent(step, invalid) {
   if (step.children) return sectionContent(step, invalid)
   const top = kindLabel(step.kind)
+  if (step.kind !== 'script' && step.tools?.length) {
+    const tools = labeled('repeat tools-badge', 'tool', String(step.tools.length))
+    tools.title = step.tools.map(tool => tool.name).join(', ')
+    tools.setAttribute('aria-label', step.tools.length === 1 ? '1 tool' : step.tools.length + ' tools')
+    top.append(tools)
+  }
   if (step.routes?.length) top.append(labeled('repeat', 'line', String(step.routes.length)))
   if (step.loopStart) {
     const start = step.loopStart.number

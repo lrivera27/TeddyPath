@@ -101,6 +101,9 @@ class SkillRun:
     def next(self, *args: str) -> subprocess.CompletedProcess[bytes]:
         return self.command("next", str(self.directory), *args)
 
+    def tool(self, *args: str) -> subprocess.CompletedProcess[bytes]:
+        return self.command("tool", str(self.directory), *args)
+
     def command(self, *args: str) -> subprocess.CompletedProcess[bytes]:
         return self.invoke(self.skill / "scripts/run.py", *args)
 

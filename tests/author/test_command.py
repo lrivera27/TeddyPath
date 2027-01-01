@@ -220,6 +220,42 @@ class AuthorTests(unittest.TestCase):
         self.assertEqual(script.read_text(encoding="utf-8"), "# external edit")
         self.assertEqual(len(Library(self.profile).skills[0]["steps"]), 2)
 
+    def test_builds_example_lists_first_and_looks_up_details_only_when_requested(self) -> None:
+        # Arrange
+        self.sut("configure", str(self.folder))
+        example = ROOT / "examples/builds/steps.json"
+        self.sut("create", "Builds", "--steps-file", str(example))
+        run = self.base / "run"
+        run.mkdir()
+        sut = [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(self.folder / "builds/scripts/run.py")]
+        start = subprocess.run([*sut, "start", "--directory", str(run)], cwd=self.base, env=self._env,
+                               capture_output=True, encoding="utf-8", timeout=15, check=True)
+
+        # Act
+        result = subprocess.run([*sut, "tool", str(run), "build_details", "build_id=842"], cwd=self.base,
+                                env=self._env, capture_output=True, encoding="utf-8", timeout=15, check=True)
+
+        # Assert
+        self.assertEqual(start.stdout, f"""Run directory: {run}
+
+[2] Investigate builds
+
+Answer the user's question using the available build information.
+
+INPUTS
+builds:
+  #842 Windows
+  #843 Linux
+
+TOOLS
+  build_details(build_id) — Get a build's current stage.
+  refresh()               — Refresh running builds.
+
+NEXT
+  next
+""")
+        self.assertEqual(result.stdout, "Windows — Testing the installer. 38 of 50 checks passed so far.\n")
+
     def test_order_suite_exercises_both_real_files_without_any_order_files(self) -> None:
         # Arrange
         example = ROOT / "examples" / "orders"

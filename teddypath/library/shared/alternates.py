@@ -1,13 +1,14 @@
 """Inactive editor text belongs to the local board, outside the executable step definition."""
 from typing import TypedDict
 
-from ...skills.definition import MAX_SCRIPT_BYTES, MAX_STEP_TEXT_CHARS, Step, fields_for
+from ...skills.definition import MAX_SCRIPT_BYTES, MAX_STEP_TEXT_CHARS, Step, ToolFields, fields_for, tool_fields
 
 
 class AlternateText(TypedDict, total=False):
     script: str
     brief: str
     text: str
+    tools: list[ToolFields]
 
 
 def alternate_text(value: object, steps: list[Step]) -> list[AlternateText]:
@@ -15,7 +16,7 @@ def alternate_text(value: object, steps: list[Step]) -> list[AlternateText]:
         raise ValueError("Invalid alternate step text.")
 
     # Appending steps from the CLI leaves the earlier cards in place.
-    entries = [_entry(item, steps[i]) for i, item in enumerate(value)]
+    entries = [_entry(item, steps[i], i + 1) for i, item in enumerate(value)]
     if not any(entries):
         return []
 
@@ -23,14 +24,16 @@ def alternate_text(value: object, steps: list[Step]) -> list[AlternateText]:
     return entries
 
 
-def _entry(item: object, step: Step) -> AlternateText:
-    if not isinstance(item, dict) or item.keys() - {"text", "brief", "script"}:
+def _entry(item: object, step: Step, number: int) -> AlternateText:
+    if not isinstance(item, dict) or item.keys() - {"text", "brief", "script", "tools"}:
         raise ValueError("Invalid alternate step text.")
 
     fields = fields_for(step)
     active = "script" if "script" in fields else "brief" if "brief" in fields else "text"
     if active in item:
         raise ValueError("Keep the active step text in the step itself.")
+    if "tools" in item and active == "text":
+        raise ValueError("Keep active tools on the instruction itself.")
 
     result: AlternateText = {}
     if "text" in item:
@@ -39,6 +42,8 @@ def _entry(item: object, step: Step) -> AlternateText:
         result["brief"] = _text(item["brief"])
     if "script" in item:
         result["script"] = _script(item["script"])
+    if "tools" in item:
+        result["tools"] = tool_fields(item["tools"], number)
     return result
 
 

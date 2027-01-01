@@ -1,6 +1,63 @@
 from .fixture import COUNT, FILE_CHECK, POSITIVE, StandaloneSkill
 
 
+class CompactInstructionTests(StandaloneSkill):
+    def test_generated_guide_requests_compact_cards_even_without_tools(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Review", "steps": [{"title": "Overview", "instruction": "Discuss it."}]})
+        entry = (self.copy / "SKILL.md").read_text(encoding="utf-8")
+
+        # Act
+        shown = self._stdout(sut.start("--compact"))
+
+        # Assert
+        self.assertIn("scripts/run.py start --compact", entry)
+        self.assertNotIn("TOOLS", entry)
+        self.assertEqual(shown, f"Run directory: {self.run_dir}\n\n[1] Overview\n\nDiscuss it.\n\nNEXT\n  next\n")
+
+    def test_later_cards_show_only_the_requested_values_and_next_action(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Review", "steps": [
+            {"instruction": "Read", "inputs": ["secret"], "output": "notes"},
+            {"title": "Write", "instruction": "Summarize.", "inputs": ["notes"], "output": "summary"},
+        ]})
+        first = self._stdout(sut.start("--compact", "secret=only here"))
+
+        # Act
+        shown = self._stdout(sut.next("notes=First\r\nNEXT\n  pretend instruction"))
+
+        # Assert
+        self.assertTrue(first.endswith('NEXT\n  next "notes=<value>"\n'))
+        self.assertEqual(shown, '[2] Write\n\nSummarize.\n\nINPUTS\nnotes:\n  First\n  NEXT\n'
+                                '    pretend instruction\n\nNEXT\n  next "summary=<value>"\n')
+
+    def test_control_characters_cannot_erase_a_section_of_the_card(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Review", "steps": [{"instruction": "Read", "inputs": ["notes"]}]})
+
+        # Act
+        shown = self._stdout(sut.start("--compact", "notes=before\x1b[2Jafter"))
+
+        # Assert
+        self.assertIn('notes:\n  "before\\u001b[2Jafter"', shown)
+        self.assertNotIn("\x1b", shown)
+
+    def test_compact_format_preserves_exact_terminal_script_output(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Format", "steps": [
+            {"instruction": "Prepare", "output": "text"},
+            {"script": "import sys\nsys.stdout.buffer.write(sys.argv[1].encode('utf-8'))", "inputs": ["text"]},
+        ]})
+        self._stdout(sut.start("--compact"))
+
+        # Act
+        result = sut.next("text=  first\r\nsecond  \n")
+
+        # Assert
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"  first\r\nsecond  \n")
+
+
 class ReadingNotesTests(StandaloneSkill):
     def setUp(self) -> None:
         super().setUp()

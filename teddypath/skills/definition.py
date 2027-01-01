@@ -12,8 +12,17 @@ MAX_SCRIPT_BYTES: Final = 65_536
 MAX_STEP_TEXT_CHARS: Final = 4_000
 STEP_FIELDS: Final = {
     "instruction", "python", "script", "title", "inputs", "output", "verify", "brief", "passes", "loop_from",
-    "id", "next_step", "routes", "timeout_seconds", "modules", "section",
+    "id", "next_step", "routes", "timeout_seconds", "modules", "section", "tools",
 }
+TOOL_FIELDS: Final = {"name", "description", "inputs", "arguments", "script"}
+
+
+class ToolFields(TypedDict):
+    name: str
+    description: str
+    script: str
+    inputs: NotRequired[list[str]]
+    arguments: NotRequired[list[str]]
 
 
 class Section(TypedDict):
@@ -40,6 +49,7 @@ class Fields(TypedDict, total=False):
     timeout_seconds: int
     modules: dict[str, str]
     section: Section
+    tools: list[ToolFields]
 
 
 # Keep the original plain instruction and {"python": task} drafts intact.
@@ -78,7 +88,7 @@ def _text(value: object, limit: int, field: str, number: int | None = None) -> s
 
 
 def _source(value: object, field: str, number: int) -> str:
-    label = "check" if field == "verify" else "script"
+    label = {"verify": "check", "tools": "tool"}.get(field, "script")
     if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_SCRIPT_BYTES:
         raise Problem(f"Use a UTF-8 Python {label} up to 64 KiB.", field, number)
     return value
@@ -159,6 +169,38 @@ def script_folder(folders: dict[int, SectionFolder], index: int) -> str:
     return folders[index].path if index in folders else "scripts"
 
 
+def _tool_bindings(value: object, number: int) -> list[str]:
+    if not isinstance(value, list):
+        raise Problem("Supply a list of names for tool inputs and arguments.", "tools", number)
+    return [_binding(item, "tools", number) for item in value]
+
+
+def tool_fields(value: object, number: int) -> list[ToolFields]:
+    """Preserve unfinished tools in drafts without giving them a file path."""
+    if not isinstance(value, list):
+        raise Problem("Supply a list of tools.", "tools", number)
+
+    tools: list[ToolFields] = []
+    for item in value:
+        if not isinstance(item, dict) or item.keys() - TOOL_FIELDS:
+            raise Problem("Use name, description, script, inputs and arguments for a tool.", "tools", number)
+        name: object = item.get("name", "")
+        description: object = item.get("description", "")
+        if not isinstance(name, str) or len(name.strip()) > 48:
+            raise Problem("Use up to 48 characters for a tool name.", "tools", number)
+        if not isinstance(description, str) or len(description) > 1024:
+            raise Problem("Use up to 1,024 characters for a tool description.", "tools", number)
+
+        tool: ToolFields = {"name": name.strip(), "description": description.strip(),
+                            "script": _source(item.get("script", ""), "tools", number)}
+        if "inputs" in item:
+            tool["inputs"] = _tool_bindings(item["inputs"], number)
+        if "arguments" in item:
+            tool["arguments"] = _tool_bindings(item["arguments"], number)
+        tools.append(tool)
+    return tools
+
+
 def _options(entry: dict[str, object], number: int) -> Fields:
     fields: Fields = {}
     if "section" in entry:
@@ -183,6 +225,9 @@ def _options(entry: dict[str, object], number: int) -> Fields:
         raise Problem("Supply named Python modules.", "modules", number)
     if modules:
         fields["modules"] = {name: _source(source, "modules", number) for name, source in modules.items()}
+    tools = tool_fields(entry.get("tools", []), number)
+    if tools:
+        fields["tools"] = tools
     return fields
 
 

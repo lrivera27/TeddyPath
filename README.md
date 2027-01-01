@@ -90,6 +90,101 @@ scripts that can safely retry. Scripts and checks have no timeout by default.
 Set **Python settings → Timeout** on a step to limit each process separately
 to 1–86,400 seconds. The JSON field is `timeout_seconds`.
 
+## Attach optional tools to an instruction
+
+Use a **Script** card for work that should happen every time. For work
+the model can choose, select an **Instruction** or **Python task** card
+and choose **Tools → Add tool**. A tool belongs to that card. The model
+can skip it or call it several times before completing the instruction.
+
+Keep one instruction open while the user and model explore a question.
+Start a new card when the goal or the available tools change. For example,
+one card might offer search and lookup, and a later card might offer a
+report writer. The model sees only the current card's tools.
+
+1. Give the tool a name such as `build_details`. Describe when to use it
+   and what its arguments mean. Names are unique within a card.
+2. Enter any arguments the model supplies, such as `build_id`. To reuse
+   values from the skill, select them under **Include instruction inputs**.
+   Add them to the card's **Input names** first.
+3. Paste trusted Python or choose **Import .py**. The editor shows the
+   argument order. Selected inputs come first in selection order, then the
+   model's values in declaration order. Read them from `sys.argv[1:]`,
+   print the result to stdout, and exit nonzero to report an error.
+4. Choose **Attach tool**, then **Preview** or **Save skill**. Click the tool
+   name to edit it. If you switch the card to **Script**, its tools stay in
+   the local draft until you switch back.
+
+On another instruction, **Copy a tool from another step** starts an
+independent copy. To share one implementation across cards, put the
+common Python in a shared module and import it in each tool.
+
+The [builds example](examples/builds/steps.json) lists two fictional
+running builds automatically. The next instruction offers a detail lookup
+and a refresh. It works offline. From a configured checkout, run
+
+```powershell
+python -m teddypath create "Build monitor" --steps-file examples/builds/steps.json
+```
+
+The generated `SKILL.md` explains the commands once. After printing the run
+directory at startup, the runner shows the model just the current card.
+
+```text
+[2] Investigate builds
+
+Answer the user's question using the available build information.
+
+INPUTS
+builds:
+  #842 Windows
+  #843 Linux
+
+TOOLS
+  build_details(build_id) — Get a build's current stage.
+  refresh()               — Refresh running builds.
+
+NEXT
+  next
+```
+
+The runner omits empty sections. When an answer is needed, `NEXT` shows
+its name. Skills with tools use this compact format automatically. For
+other guided skills, the new guide uses `start --compact`. Calling
+`start` directly without that flag on a tool-free skill keeps its original
+terminal format. The choice lasts for the run.
+
+From the generated `build-monitor` folder, run the following commands.
+Replace `RUN_DIR` with the directory printed by `start`. To answer a
+list-only question, go straight from `start` to `next`.
+
+```powershell
+python -I -S -B -X utf8 scripts/run.py start
+python -I -S -B -X utf8 scripts/run.py tool "RUN_DIR"
+python -I -S -B -X utf8 scripts/run.py tool "RUN_DIR" build_details build_id=842
+python -I -S -B -X utf8 scripts/run.py tool "RUN_DIR" refresh
+python -I -S -B -X utf8 scripts/run.py next "RUN_DIR"
+```
+
+`tool` alone after the run directory lists the current tools. Pass each
+requested `name=value` as one argument. A call returns the tool's exact
+stdout or reports `TOOL ERROR` on stderr. Success and failure both leave
+the same instruction open. Only `next` submits an answer, runs a configured
+check and advances the run. A card with tools and no output or check can
+advance with just `next`, even if another instruction follows. If that
+instruction takes no named inputs, you can optionally pass it a note
+with `next "RUN_DIR" "@result=..."`.
+
+Tools use the card's timeout, shared modules and per-run
+`TEDDYPATH_STATE_DIR`. They can change files like any trusted Python
+script. A failed call does not undo those changes. Preview and offline
+model samples never call tools. Only the current instruction's tools
+are offered by the runner. The generated files remain ordinary Python
+files, so this exposure rule is not a sandbox.
+
+Existing skills need no migration. To add tools to an older draft,
+save it again with the updated editor and start a fresh run.
+
 ## Test a workflow offline with mocks
 
 Open a board and choose **Test offline**. A new test starts with editable
@@ -240,7 +335,7 @@ use `next` to continue from the saved step.
 
 Add trusted .py files under **Python settings** on any card. Each file
 belongs to that card and is available to all scripts and checks under
-`scripts/shared/`. Use absolute imports such as `from shared.git import status`.
+`scripts/shared/`, including for tools. Use absolute imports such as `from shared.git import status`.
 Only bundled helpers and the standard library are supported.
 
 New runs can resume after changes to titles or instruction wording.
@@ -280,7 +375,7 @@ python -I -S -B scripts/run.py clean "RUN_DIR" --yes
 History lists run folders, UTC update times and pending step numbers
 (`null` means complete). The local index under TeddyPath’s profile
 stores folder paths and run IDs. State and script files are plaintext.
-Avoid sensitive inputs. Cancel stops the active Python script or check.
+Avoid sensitive inputs. Cancel stops the active Python script, tool or check.
 It cannot undo side effects or guarantee termination of subprocesses
 launched by that script. Inspect the pending step before retrying.
 
@@ -298,6 +393,11 @@ and remaining inputs without starting the workflow. Only save paths for
 declared inputs. Relative paths become absolute when saved.
 
 Passing a value to `start` overrides the saved path for that run.
+To change just one default, run `python scripts/run.py config "repo=C:\New checkout"`
+in the skill folder. Other saved paths stay as they were. Use the same
+named input on every card that needs it, including any tool bindings.
+For other settings such as a model name, a skill can take the path to a
+local TOML file and read it from one shared Python module.
 Use `python scripts/run.py config --clear` to forget the folder's paths.
 Settings stay under the user's TeddyPath profile, outside the skill.
 Moving or copying the skill to another folder gives it separate settings.

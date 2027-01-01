@@ -27,6 +27,36 @@ class RebuildTests(StandaloneSkill):
         file = Path(str(saved["destination"])) / "skill.toml"
         return file.read_text(encoding="utf-8")
 
+    def test_section_tools_round_trip_names_bindings_and_sources(self) -> None:
+        # Arrange
+        tool = {"name": "status", "description": "Look up a build.", "inputs": ["repo"],
+                "arguments": ["build_id"], "script": "import sys\nprint(sys.argv[2])\n"}
+        steps = [{"section": {"name": "Inspect", "count": 1}, "instruction": "Inspect the build.",
+                  "inputs": ["repo"], "tools": [tool]}]
+        text = self._plan({"name": "Builds", "steps": steps})
+        sut = self._rebuild
+
+        # Act
+        board = sut(text)
+
+        # Assert
+        self.assertEqual(board["steps"], steps)
+
+    def test_rebuild_rejects_a_tool_script_pointing_to_an_unrelated_file(self) -> None:
+        # Arrange
+        tool = {"name": "find", "description": "Search.", "script": "print(1)"}
+        text = self._plan({"name": "Builds", "steps": [{"instruction": "Read.", "tools": [tool]}]})
+        tampered = text.replace("scripts/tool-1-find.py", "scripts/run.py")
+        before = folder_bytes(self.folder)
+        sut = self._rebuild
+
+        # Act
+        with self.assertRaises(ValueError):
+            sut(tampered)
+
+        # Assert
+        self.assertEqual(folder_bytes(self.folder), before)
+
     def test_rebuild_preserves_section_membership_positions_and_branch_targets_after_reopen(self) -> None:
         # Arrange
         layout: list[dict[str, object]] = [{"x": i * 300, "y": -21} for i in range(6)]

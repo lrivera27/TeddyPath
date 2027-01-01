@@ -75,7 +75,24 @@ class PlanValidationTests(SkillLibrary):
         self._assert_untouched()
 
     def _invalid_plans(self) -> list[_InvalidPlan]:
+        tool = {"name": "lookup", "description": "Find a build.", "script": self.source}
         return [
+            _InvalidPlan("tools", [{"script": self.source, "tools": [tool]}]),
+            _InvalidPlan("tools", [{"brief": "Compile", "tools": [tool]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": {}}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [tool, dict(tool, name="Lookup")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, name="../tool")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, description=" ")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, path="file.py")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, script="def broken(")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, script="import external")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, script=" ")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, arguments=["x", "x"])]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, arguments="x")]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, arguments=["bad name"])]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "tools": [dict(tool, inputs=["missing"])]}]),
+            _InvalidPlan("tools", [{"instruction": "Ask", "inputs": ["x"],
+                                    "tools": [dict(tool, inputs=["x"], arguments=["x"])]}]),
             _InvalidPlan("script", [{"script": "def broken("}]),
             _InvalidPlan("script", [{"script": "return 1"}]),
             _InvalidPlan("verify", [{"script": self.source, "verify": "break"}]),

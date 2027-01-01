@@ -38,6 +38,54 @@ class BoardSafetyTests(unittest.TestCase):
         self.assertEqual(result["brief"], "New brief")
         self.assertEqual(result["script"], "print('new code')\n")
 
+    def test_imported_tool_can_be_edited_and_moves_with_its_instruction(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("toolEdit")
+
+        # Assert
+        self.assertEqual(result["code"], "print('sample')")
+        self.assertEqual(result["badge"], "1")
+        self.assertEqual(result["signature"], "sys.argv[1] = project   ·   sys.argv[2] = build_id")
+        self.assertEqual(result["tool"], {"name": "build_details", "description": "Look up a build.",
+                                         "inputs": ["project"], "arguments": ["build_id"], "script": "print(42)"})
+
+    def test_changing_step_type_retains_inactive_tools_in_the_local_draft(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("toolDraft")
+
+        # Assert
+        self.assertEqual(result, {"hidden": True, "active": {"brief": "", "inputs": ["project"]},
+                                  "restored": "build_details"})
+
+    def test_copying_a_tool_allows_independent_code_and_inputs(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("toolCopy")
+
+        # Assert
+        self.assertTrue(result["missing"])
+        self.assertEqual(result["original"], "print('sample')")
+        self.assertEqual(result["copy"], {"name": "build_details", "description": "Look up a build.",
+                                         "arguments": ["build_id"], "script": "print('second')"})
+
+    def test_deleting_the_last_tool_restores_the_ordinary_instruction(self) -> None:
+        # Arrange
+        sut = self._render
+
+        # Act
+        result = sut("toolRemove")
+
+        # Assert
+        self.assertEqual(result, {"step": {"instruction": "Inspect builds.", "inputs": ["project"]}, "count": 0})
+
     def test_in_flight_import_blocks_edits_until_the_new_script_is_visible(self) -> None:
         # Arrange
         sut = self._render
@@ -63,7 +111,8 @@ class BoardSafetyTests(unittest.TestCase):
             str(self.browser), "--headless", "--dump-dom", "--no-first-run", "--disable-extensions",
             "--disable-background-networking", "--disable-component-update", "--no-default-browser-check",
             "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
-            f"--user-data-dir={self.base / 'browser'}", f"{self.page.as_uri()}?{scenario}",
+            # Let the browser finish reading the selected Python file after the page loads.
+            "--virtual-time-budget=30000", f"--user-data-dir={self.base / 'browser'}", f"{self.page.as_uri()}?{scenario}",
         ]
         page = subprocess.run(command, cwd=self.base, capture_output=True, check=True, timeout=25)
         title = re.search(r"<title>(.*?)</title>", page.stdout.decode("utf-8"))

@@ -172,6 +172,16 @@
           <p class="hint" id="task-hint" hidden>The agent writes and runs Python each time. For fixed tasks or templates, choose Script.</p>
           <textarea id="instruction" maxlength="4000" rows="5" placeholder="What should the agent do?"></textarea>
         </div>
+        <section id="tools" class="field" aria-labelledby="tools-title" tabindex="-1">
+          <div class="row split-row">
+            <h3 id="tools-title" class="row" data-icon="tool">Tools</h3>
+            <button id="add-tool" class="link" data-icon="plus">Add tool</button>
+          </div>
+          <p class="hint">The model can call these Python tools as needed during this instruction.</p>
+          <div id="tool-list"></div>
+          <select id="copy-tool" aria-label="Copy a tool from another step" hidden></select>
+        </section>
+        <p class="hint" id="inactive-tools" hidden>Attached tools stay in the local draft. Switch back to an instruction to use them.</p>
         <div id="script-mode" class="field" hidden>
           <div class="segments" role="group" aria-label="Script source">
             <button id="describe">Explain to agent</button>
@@ -207,12 +217,12 @@
         </details>
         <details class="setting" id="runtime-settings">
           <summary><span data-icon="python">Python settings</span><span id="module-count"></span></summary>
-          <label for="timeout_seconds">Timeout per script or check (seconds)</label>
+          <label for="timeout_seconds">Timeout per script, tool or check (seconds)</label>
           <input id="timeout_seconds" type="number" min="1" max="86400" placeholder="Unlimited">
           <div id="modules"></div>
           <label for="module-files">Add shared Python files</label>
           <input type="file" multiple id="module-files" accept=".py">
-          <p class="hint">Import git.py once on this step. Any script or check can then use <code>from shared.git import status</code>. Removing this card also removes its files.</p>
+          <p class="hint">Import git.py once on this step. Any script, tool or check can then use <code>from shared.git import status</code>. Removing this card also removes its files.</p>
         </details>
         <details class="setting" id="loop-settings">
           <summary><span data-icon="loop">Loop</span><span id="loop-label">Off</span></summary>
@@ -286,6 +296,7 @@
       <div id="preview-kind"></div>
       <h2 id="preview-name"></h2>
       <div id="preview-value"></div>
+      <div id="preview-tools"></div>
       <div id="preview-check"></div>
       <footer class="row split-row"><p id="preview-note"></p><button id="next" class="primary"></button></footer>
     </article>
@@ -413,6 +424,49 @@
     <p class="hint grow" id="history-note" role="status"></p>
     <button class="primary" id="restore" data-icon="history">Restore as draft</button>
   </footer>
+</dialog>
+<dialog id="tool-dialog" aria-labelledby="tool-heading">
+  <form id="tool-form">
+    <header class="row">
+      <h2 class="grow" id="tool-heading">Add tool</h2>
+      <button type="button" class="square" id="close-tool" data-icon="close" aria-label="Close tool editor"></button>
+    </header>
+    <div class="tool-body">
+      <div class="tool-fields">
+        <div>
+          <label for="tool-name">Tool name</label>
+          <input id="tool-name" placeholder="build_details" maxlength="48" autocomplete="off" spellcheck="false"
+                 pattern="[A-Za-z_][A-Za-z_0-9]{0,47}" title="Use a name like build_details. Start with a letter or underscore." required>
+        </div>
+        <div>
+          <label for="tool-arguments">Arguments from the model <span>Optional</span></label>
+          <input id="tool-arguments" placeholder="build_id, region" autocomplete="off" spellcheck="false" aria-describedby="tool-argument-hint">
+        </div>
+      </div>
+      <p class="hint" id="tool-argument-hint">Start names with a letter or underscore. Separate argument names with commas.</p>
+      <label for="tool-description">When should the model use this tool?</label>
+      <textarea id="tool-description" rows="2" maxlength="1024" placeholder="Look up a build by ID when the user asks for its status or logs." required></textarea>
+      <div id="tool-bindings" hidden>
+        <h3 id="tool-input-title">Include instruction inputs</h3>
+        <div class="row" id="tool-input-list" role="group" aria-labelledby="tool-input-title"></div>
+        <p class="hint" id="tool-binding-hint"></p>
+      </div>
+      <div class="row code-bar">
+        <label for="tool-script">Python code</label>
+        <button type="button" class="link" id="import-tool" data-icon="import">Import .py</button>
+        <input type="file" id="tool-file" accept=".py" hidden>
+        <button type="button" class="square" id="expand-tool" data-icon="expand" aria-label="Expand tool code editor" title="Expand tool code editor"></button>
+      </div>
+      <div id="tool-signature" class="hint" aria-live="polite"></div>
+      <textarea class="code" id="tool-script" aria-describedby="tool-signature" rows="8" spellcheck="false" autocapitalize="off" placeholder="Paste trusted Python here or import a .py file"></textarea>
+      <p class="hint">Use Python 3.11+ and the standard library. Print the result to stdout. A nonzero exit reports a tool error and leaves the instruction open.</p>
+    </div>
+    <footer class="row">
+      <span class="grow" id="tool-problem" role="alert"></span>
+      <button type="button" class="secondary" id="cancel-tool">Cancel</button>
+      <button type="submit" class="primary" id="apply-tool">Attach tool</button>
+    </footer>
+  </form>
 </dialog>
 <dialog id="code-dialog">
   <header class="row"><h2 id="code-title" class="grow"></h2><button class="square" data-icon="close" data-dismiss aria-label="Close code editor"></button></header>

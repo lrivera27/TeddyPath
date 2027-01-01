@@ -7,6 +7,18 @@ from ..skills.plan_skill.validation import validate
 from .shared.history import Draft, read_draft
 
 
+def _tools(value: object) -> list[dict[str, object]]:
+    if not isinstance(value, list):
+        raise ValueError("Expected a list of bundled tools.")
+    tools: list[dict[str, object]] = []
+    for tool in value:
+        if not isinstance(tool, dict) or "source" not in tool:
+            raise ValueError("Expected the original source of each bundled tool.")
+        fields = {key: tool[key] for key in ("name", "description", "inputs", "arguments") if key in tool}
+        tools.append({**fields, "script": tool["source"]})
+    return tools
+
+
 def _step(row: object, number: int, scoped: bool, task: bool) -> dict[str, object]:
     if not isinstance(row, dict):
         raise ValueError("Expected a step table in skill.toml.")
@@ -17,6 +29,8 @@ def _step(row: object, number: int, scoped: bool, task: bool) -> dict[str, objec
         result["script"] = row["source"]
     if "verify" in row:
         result["verify"] = row.get("check_source")
+    if "tools" in row:
+        result["tools"] = _tools(row["tools"])
     text = result.get("instruction")
     if not scoped or not isinstance(text, str):
         return result

@@ -57,7 +57,9 @@ function stepPreview(draft, index, previous) {
   if (raw.section?.instruction) details.append(el('div', 'version-text', raw.section.instruction))
   details.append(el(source ? 'pre' : 'div','version-text', body || 'Empty step'))
   if (step.verify !== null) details.append(el('b','','Python check'),el('pre','version-text',step.verify))
+  for (const tool of step.tools) details.append(toolDetails(tool))
   const other = draft.alternates?.[index]
+  for (const tool of other?.tools || []) details.append(toolDetails(tool, true))
   if (other?.script) details.append(el('b', '', 'Python code · draft only'), el('pre', 'version-text', other.script))
   if (other?.brief) details.append(el('b', '', 'Brief · draft only'), el('div', 'version-text', other.brief))
   if (other?.text) details.append(el('b', '', 'Instruction · draft only'), el('div', 'version-text', other.text))

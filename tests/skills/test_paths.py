@@ -90,3 +90,26 @@ class LocalPathTests(StandaloneSkill):
 
         # Assert
         self.assertIn("document", self._blocked(result))
+
+
+class SharedPathTests(StandaloneSkill):
+    def test_one_path_edit_reaches_every_card_without_changing_the_skill_or_other_defaults(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Build", "steps": [
+            {"instruction": "Inspect", "inputs": ["repo", "workspace"], "output": "report"},
+            {"instruction": "Explain", "inputs": ["repo", "report"]},
+        ]})
+        before = folder_bytes(self.copy)
+        older = self.base / "previous"
+        current = self.base / "new repo"
+        workspace = self.base / "workspace"
+        self._stdout(sut.command("config", f"repo={older}", f"workspace={workspace}"))
+
+        # Act
+        updated: _Settings = json.loads(self._stdout(sut.command("config", f"repo={current}")))
+
+        # Assert
+        self.assertEqual(updated["paths"], {"repo": str(current), "workspace": str(workspace)})
+        self.assertIn(str(current), self._stdout(sut.start("--compact")))
+        self.assertIn(str(current), self._stdout(sut.next("report=done")))
+        self.assertEqual(folder_bytes(self.copy), before)

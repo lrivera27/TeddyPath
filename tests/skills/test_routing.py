@@ -339,7 +339,7 @@ if not marker.exists():
     time.sleep(20)
 print("done")
 """}]})
-        process = self._begin(sut)
+        process = self._begin(sut, "start", "--directory", str(self.run_dir))
 
         # Act
         error = self._cancel(sut, process)
@@ -364,7 +364,7 @@ if not marker.exists():
 print(len(sys.argv[1]))
 """},
         ]})
-        process = self._begin(sut)
+        process = self._begin(sut, "start", "--directory", str(self.run_dir))
 
         # Act
         error = self._cancel(sut, process)
@@ -375,15 +375,39 @@ print(len(sys.argv[1]))
         self.assertEqual(len(self._progress(1)["text"]), 150000)
         self.assertEqual(self._stdout(sut.next()), "150000\n")
 
+    def test_cancelling_a_tool_leaves_the_instruction_open(self) -> None:
+        # Arrange
+        source = """import os
+from pathlib import Path
+import time
+
+marker: Path = Path(os.environ["TEDDYPATH_STATE_DIR"]) / "started"
+marker.touch()
+time.sleep(20)
+"""
+        tool = {"name": "lookup", "description": "Check a build.", "script": source}
+        sut = self._copy({"name": "Check", "steps": [{"instruction": "Review", "tools": [tool]}]})
+        self._stdout(sut.start())
+        before = self.state.read_bytes()
+        process = self._begin(sut, "tool", str(self.run_dir), "lookup")
+
+        # Act
+        error = self._cancel(sut, process)
+
+        # Assert
+        self.assertIn(b"cancelled", error)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(self._stdout(sut.next()), "DONE\n")
+
     def _cancel(self, sut: SkillRun, process: subprocess.Popen[bytes]) -> bytes:
         self._stdout(sut.command("cancel", str(self.run_dir)))
         _, error = process.communicate(timeout=5)
         return error
 
-    def _begin(self, sut: SkillRun) -> subprocess.Popen[bytes]:
+    def _begin(self, sut: SkillRun, *arguments: str) -> subprocess.Popen[bytes]:
         script = sut.skill / "scripts/run.py"
         process = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-B", str(script), "start", "--directory", str(self.run_dir)],
+            [sys.executable, "-I", "-S", "-B", str(script), *arguments],
             env=dict(os.environ, LOCALAPPDATA=str(self.base)), cwd=self.base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.addCleanup(process.wait)

@@ -15,6 +15,7 @@ const paths = {
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
   agent: 'M10 3c1.4 7 2 7.6 9 9-7 1.4-7.6 2-9 9-1.4-7-2-7.6-9-9 7-1.4 7.6-2 9-9Z M19 2v6m-3-3h6',
   script: 'm7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16',
+  tool: 'M21 6.5a6 6 0 0 1-7.8 7.7l-6.4 6.4a2.4 2.4 0 1 1-3.4-3.4l6.4-6.4A6 6 0 0 1 17.5 3L14 6.5l.6 2.9 2.9.6L21 6.5Z',
   python: 'M4 20l-1-1L15 7l2 2L5 21z M12 10l2 2M7 2v6M4 5h6M19 13v6m-3-3h6M19 2v3m-1.5-1.5h3',
   eye: 'M2 12C7 2 17 2 22 12 17 22 7 22 2 12Z M15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0',
   save: 'M5 3h11l5 5v11q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM8 3v6h8V3M7 21v-8h10v8',
@@ -351,6 +352,7 @@ function editable(step, other = {}) {
   const describe = kind === 'script' ? 'brief' in step : !other.script
   return {instructionObject, stepId:step.id || '', next_step:step.next_step || '', routes:Object.entries(step.routes || {}),
           modules:{...step.modules}, timeout_seconds:step.timeout_seconds ?? '',
+          tools:[...(step.tools ?? other.tools ?? [])],
           kind, title:step.title || '', text:step.instruction ?? step.python ?? other.text ?? '',
           brief:step.brief ?? other.brief ?? '', describe, passes:step.passes ?? 2, connectors:{},
           script:step.script ?? other.script ?? '', verify:step.verify ?? null, inputs:(step.inputs || []).join(', '),
@@ -369,6 +371,7 @@ function serialize(step) {
     if (Object.keys(result.routes).length !== step.routes.length) result.routes[''] = ''
   }
   if (Object.keys(step.modules).length) result.modules = step.modules
+  if (step.kind !== 'script' && step.tools.length) result.tools = step.tools
   if (step.timeout_seconds !== '') result.timeout_seconds = Number(step.timeout_seconds)
   if (step.loopStart) {
     result.loop_from = state.steps.indexOf(step.loopStart) + 1
@@ -409,6 +412,7 @@ function alternateText(step) {
   if (step.script && (step.kind !== 'script' || step.describe)) other.script = step.script
   if (step.brief && (step.kind !== 'script' || !step.describe)) other.brief = step.brief
   if (step.text && step.kind === 'script') other.text = step.text
+  if (step.tools.length && step.kind === 'script') other.tools = step.tools
   return other
 }
 function draftData() {
@@ -614,7 +618,7 @@ async function checkPlan(explicit = false) {
     const result = await api('/plan', definition())
     if (request !== checking) return false
     plan = result
-    if (explicit || (plan.error && ['verify','script','inputs','output'].includes(plan.field))) showErrors = true
+    if (explicit || (plan.error && ['verify','script','inputs','output','tools'].includes(plan.field))) showErrors = true
     validationStatus()
     if (!plan.error) return true
     if (explicit) {
@@ -865,6 +869,174 @@ id('module-files').onchange = async e => {
   }
 }
 
+// Keep tools on their instruction. The editor previews Python without executing it.
+function toolDetails(tool, inactive = false) {
+  const block = el('div', 'tool-preview')
+  const signature = tool.name + '(' + (tool.arguments || []).join(', ') + ')'
+  block.append(labeled('row', 'tool', inactive ? 'Tool · draft only' : 'Optional tool'),
+    el('code', '', signature), el('div', '', tool.description))
+  if (tool.inputs?.length) block.append(el('div', 'hint', 'Supplied by TeddyPath · ' + tool.inputs.join(', ')))
+  const code = el('details')
+  code.append(el('summary', '', 'View Python'), el('pre', 'version-text', tool.script))
+  block.append(code)
+  return block
+}
+
+function toolSettings() {
+  const step = current()
+  id('tools').hidden = step.kind === 'script'
+  id('inactive-tools').hidden = step.kind !== 'script' || !step.tools.length
+  toolCopies(step)
+  id('tool-list').replaceChildren(...step.tools.map((tool, index) => {
+    const row = el('div', 'row')
+    const label = tool.name || 'Tool ' + (index + 1)
+    const edit = el('button', 'grow')
+    edit.setAttribute('aria-label', 'Edit tool ' + label)
+    edit.title = tool.description
+    edit.append(el('code', '', label), el('span', '', tool.description || 'Add a description'))
+    edit.onclick = () => editTool(index)
+    const remove = el('button', 'square danger')
+    remove.setAttribute('aria-label', 'Remove tool ' + label)
+    remove.title = 'Remove tool'
+    remove.append(icon('trash'))
+    remove.onclick = () => {
+      if (!confirm('Remove ' + label + ' from this instruction?')) return
+      step.tools.splice(index, 1)
+      if (!step.tools.length && step.verify === null) step.timeout_seconds = id('timeout_seconds').value = ''
+      toolSettings()
+      markChanged()
+      id('add-tool').focus()
+    }
+    row.append(edit, remove)
+    return row
+  }))
+}
+
+function toolCopies(step) {
+  const copies = state.steps.flatMap((card, i) => {
+    if (card === step || card.kind === 'script') return []
+    return card.tools.map(tool => ({label:'Step ' + (i + 1) + ' · ' + tool.name, tool}))
+  })
+  const select = id('copy-tool')
+  select.hidden = !copies.length
+  select.replaceChildren(new Option('Copy a tool from another step…', ''),
+    ...copies.map((source,i) => new Option(source.label, i)))
+  select.onchange = () => {
+    if (!select.value) return
+    const source = copies[select.value]
+    select.value = ''
+    editTool(step.tools.length, source.tool)
+  }
+}
+
+function editingTool() {
+  return id('tool-dialog').open && id('tool-form').dataset.edited === 'true'
+}
+
+function editTool(index, copy) {
+  const step = current()
+  const original = step.tools[index]
+  const source = original ?? copy
+  const dialog = id('tool-dialog'), form = id('tool-form'), error = id('tool-problem')
+  const name = id('tool-name'), description = id('tool-description'), code = id('tool-script')
+  const fields = id('tool-arguments')
+  const bound = new Set(source?.inputs || [])
+  const available = inputNames(step).filter(Boolean)
+  const keys = () => fields.value.trim() ? fields.value.split(',').map(key => key.trim()) : []
+  id('tool-heading').textContent = original ? 'Edit tool' : copy ? 'Copy tool' : 'Add tool'
+  id('apply-tool').textContent = original ? 'Save changes' : 'Attach tool'
+  name.value = source?.name || ''
+  description.value = source?.description || ''
+  fields.value = (source?.arguments || []).join(', ')
+  code.value = source?.script || ''
+  form.dataset.edited = 'false'
+  error.textContent = ''
+
+  function signature() {
+    const args = [...bound, ...keys()].map((key,i) => 'sys.argv[' + (i+1) + '] = ' + (key || '…'))
+    id('tool-signature').textContent = args.length ? args.join('   ·   ') : 'This tool takes no arguments.'
+    const missing = [...bound].filter(key => !available.includes(key))
+    id('tool-binding-hint').textContent = missing.length ?
+      'Deselect or add these names to the instruction’s inputs before publishing — ' + missing.join(', ') :
+      'TeddyPath supplies selected values before the model’s arguments.'
+  }
+  function changed() {
+    error.textContent = ''
+    form.dataset.edited = 'true'
+    signature()
+  }
+  function inputOption(key) {
+    const button = el('button')
+    button.type = 'button'
+    function display() {
+      button.replaceChildren(icon(bound.has(key) ? 'check' : 'plus'), key)
+      button.setAttribute('aria-pressed', bound.has(key))
+    }
+    if (!available.includes(key)) button.title = 'Missing input. Deselect it or restore it on the instruction.'
+    button.onclick = () => {
+      if (!bound.delete(key)) bound.add(key)
+      display()
+      changed()
+    }
+    display()
+    return button
+  }
+  id('tool-bindings').hidden = !available.length && !bound.size
+  id('tool-input-list').replaceChildren(...Array.from(new Set([...available, ...bound]), inputOption))
+  signature()
+  form.oninput = changed
+  onClick('expand-tool', () => expandCode('Tool · ' + (name.value || 'Python'), code.value, source => {
+    code.value = source
+    changed()
+  }))
+  const fileInput = id('tool-file')
+  onClick('import-tool', () => { fileInput.value = ''; fileInput.click() })
+  fileInput.onchange = async () => {
+    const file = fileInput.files[0]
+    if (!file) return
+    try {
+      const source = await pythonSource(file, code.value)
+      if (source === null || !dialog.open || step !== current() || form.oninput !== changed) return
+      if (!name.value) name.value = file.name.slice(0,-3).replace(/[^A-Za-z0-9_]/g, '_').replace(/^(?=\d)/,'_').slice(0,48)
+      code.value = source
+      changed()
+    } catch (problem) {
+      error.textContent = problem.message
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault()
+    const tool = {name:name.value.trim(), description:description.value.trim(), script:code.value}
+    if (step.tools.some(item => item !== original && item.name.toLowerCase() === tool.name.toLowerCase())) {
+      error.textContent = 'This instruction already has a tool with that name.'
+      return name.focus()
+    }
+    if (bound.size) tool.inputs = [...bound]
+    const args = keys()
+    if (args.length) tool.arguments = args
+    step.tools[index] = tool
+    dialog.close()
+    toolSettings()
+    markChanged()
+    id('tool-list').children[index].querySelector('button').focus()
+  }
+  dialog.showModal()
+  dialog.querySelector('.tool-body').scrollTop = 0
+  name.focus()
+}
+onClick('add-tool', () => editTool(current().tools.length))
+onClick('cancel-tool', () => id('tool-dialog').close())
+onClick('close-tool', () => id('tool-dialog').requestClose())
+id('tool-dialog').oncancel = event => {
+  if (editingTool() && !confirm('Discard changes to this tool?')) event.preventDefault()
+}
+id('tool-dialog').onkeydown = event => {
+  if (!event.ctrlKey && !event.metaKey) return
+  if (event.key !== 'Enter' && event.key.toLowerCase() !== 's') return
+  event.preventDefault()
+  id('tool-form').requestSubmit()
+}
+
 function loopLabel() {
   const step = current()
   id('pass-field').hidden = !step.loopStart
@@ -950,6 +1122,7 @@ function setTypeView() {
   id('instruction-label').textContent = task ? 'Task description' : 'Instruction'
   id('instruction').placeholder = task ? 'What should the agent write and run?' : 'What should the agent do?'
   id('task-hint').hidden = !task
+  toolSettings()
   id('add-check').hidden = step.verify !== null
   id('check-field').hidden = step.verify === null
   id('check-hint').textContent = (step.kind === 'script' ? 'Same arguments, script result on stdin.' :
@@ -1135,7 +1308,7 @@ id('code-dialog').onkeydown = event => {
   event.preventDefault()
   event.stopPropagation()
   id('apply-code').click()
-  if (save) id('save').click()
+  if (save && !id('tool-dialog').open) id('save').click()
 }
 
 document.querySelectorAll('[data-file]').forEach(button => {
@@ -1146,31 +1319,40 @@ document.querySelectorAll('[data-file]').forEach(button => {
     input.click()
   }
 })
+async function pythonSource(file, previous) {
+  if (!/\.py$/i.test(file.name) || file.size > 65536) throw Error('Choose a Python .py file up to 64 KiB.')
+  if (previous && !confirm('Replace this code with ' + file.name + '?')) return null
+  try {
+    return new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer())
+  } catch {
+    throw Error('Cannot read this file. Choose a UTF-8 Python file.')
+  }
+}
 id('import-file').onchange = async e => {
   const field = e.target.dataset.field, file = e.target.files[0]
   if (!file) return
-  if (!/\.py$/i.test(file.name) || file.size > 65536) return notify('Choose a Python .py file up to 64 KiB.', true)
   const step = current()
-  if (step[field] && !confirm('Replace this code with ' + file.name + '?')) return
   try {
-    const source = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer())
-    if (current() === step) setCode(field, source)
-  } catch {
-    notify('Cannot read this file. Choose a UTF-8 Python file.', true)
+    const source = await pythonSource(file, step[field])
+    if (source !== null && current() === step) setCode(field, source)
+  } catch (error) {
+    notify(error.message, true)
   }
 }
+function expandCode(title, source, apply) {
+  id('code-title').textContent = title
+  id('code-text').value = id('code-text').defaultValue = source
+  id('code-dialog').showModal()
+  id('code-text').focus()
+  onClick('apply-code', () => {
+    apply(id('code-text').value)
+    id('code-dialog').close()
+  })
+}
 document.querySelectorAll('[data-expand]').forEach(button => {
-  button.onclick = () => {
-    const field = button.dataset.expand
-    id('code-title').textContent = field === 'script' ? 'Python script' : 'Python check'
-    id('code-text').value = id('code-text').defaultValue = id(field).value
-    id('code-dialog').showModal()
-    id('code-text').focus()
-    onClick('apply-code', () => {
-      setCode(field, id('code-text').value)
-      id('code-dialog').close()
-    })
-  }
+  const field = button.dataset.expand
+  button.onclick = () => expandCode(field === 'script' ? 'Python script' : 'Python check',
+    id(field).value, value => setCode(field, value))
 })
 
 function saveMenu(show) {
@@ -1248,6 +1430,7 @@ function preview() {
     content.append(el(state.script ? 'pre' : 'p', '', state.script || state.instruction))
     if (state.output) content.append(el('p', 'hint', 'Output: ' + state.output))
   }
+  id('preview-tools').replaceChildren(...(state.tools || []).map(tool => toolDetails(tool)))
   const check = id('preview-check')
   check.replaceChildren()
   if (state.verify) {
@@ -1264,7 +1447,7 @@ function preview() {
   if (state.next_step) content.append(el('p', 'hint', 'Continue to ' + state.next_step))
   const exact = !state.routes && (state.script || state.brief) && state.step === state.count
   id('preview-note').textContent = exact ? 'The helper returns this script’s output exactly. Preview does not run code.' :
-    'Walkthrough only. Scripts and checks do not run here.'
+    'Walkthrough only. No Python runs here.'
   id('next').replaceChildren(done ? 'Back to editor' : !state.routes && state.step === state.count ? 'Finish preview' : 'Next step', icon('arrow'))
   id('next').onclick = done ? returnToEditor : () => perform(async () => openSkill(await send('complete', {...identity(), result:choice.value})))
 }
@@ -1401,7 +1584,7 @@ async function refresh() {
   }
 }
 window.addEventListener('beforeunload', e => {
-  if (dirty || state?.testsEdited || pendingLayout || editingCode()) {
+  if (dirty || state?.testsEdited || pendingLayout || editingCode() || editingTool()) {
     e.preventDefault()
     e.returnValue = true
   }
@@ -1712,6 +1895,10 @@ perform(initialize)
     const title = !script ? 'instruction' : step.describe ? 'brief' : 'script'
     const text = !script ? step.text : step.describe ? step.brief : step.script
     details.append(el('summary', '', 'View ' + title + (step.verify ? ' and check' : '')), el('pre', '', text))
+    if (!script && step.tools.length) {
+      details.append(el('p', 'hint', 'Sample answers replace the model. Optional tools do not run in offline tests.'))
+      for (const tool of step.tools) details.append(toolDetails(tool))
+    }
     if (step.verify) details.append(el('b', '', 'Python check'), el('pre', '', step.verify))
     return details
   }

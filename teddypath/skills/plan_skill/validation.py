@@ -6,7 +6,7 @@ import re
 import sys
 from typing import Final
 
-from ...runner import IDENTIFIER, Transition, routing, transitions
+from ...runner import IDENTIFIER, Transition, instruction_tools, routing, transitions
 from ...shared.python_source import checked_module
 from ..definition import Fields, Problem, SectionFolder, section_folders
 
@@ -30,8 +30,8 @@ def _imports(node: ast.AST) -> list[str]:
     return []
 
 
-def _check_source(value: str, field: str, number: int, modules: set[str]) -> None:
-    label = "check" if field == "verify" else "script"
+def _check_source(value: str, field: str, number: int, modules: set[str], tool: str = "") -> None:
+    label = {"verify": "check", "tools": f"tool {tool}"}.get(field, "script")
     if not value.strip():
         raise Problem(f"Paste or import a Python {label}.", field, number)
     try:
@@ -51,6 +51,19 @@ def _check_source(value: str, field: str, number: int, modules: set[str]) -> Non
             raise Problem(f"Python {label} imports “{module}”. Use the standard library or bundled shared modules.", field, number)
 
 
+def _check_tools(step: Fields, number: int, modules: set[str]) -> None:
+    if "script" in step or "brief" in step:
+        raise Problem("Attach tools to a model instruction.", "tools", number)
+
+    try:
+        instruction_tools(step["tools"], number, tuple(step.get("inputs", [])))
+    except ValueError as error:
+        raise Problem(str(error), "tools", number) from error
+
+    for tool in step["tools"]:
+        _check_source(tool["script"], "tools", number, modules, tool["name"])
+
+
 def _validate(step: Fields, number: int, modules: set[str]) -> None:
     if step.get("instruction") == "":
         raise Problem("Enter an instruction.", "instruction", number)
@@ -58,8 +71,8 @@ def _validate(step: Fields, number: int, modules: set[str]) -> None:
         raise Problem("Describe the Python task.", "python", number)
     if "routes" in step and "script" not in step and "brief" not in step:
         raise Problem("Result routes require a Python step.", "routes", number)
-    if "timeout_seconds" in step and not step.keys() & {"script", "brief", "verify"}:
-        raise Problem("Timeouts require a script or check.", "timeout_seconds", number)
+    if "timeout_seconds" in step and not step.keys() & {"script", "brief", "verify", "tools"}:
+        raise Problem("Timeouts require a script, tool or check.", "timeout_seconds", number)
     for source in step.get("modules", {}).values():
         _check_source(source, "modules", number, modules)
     if "script" in step:
@@ -75,6 +88,8 @@ def _validate(step: Fields, number: int, modules: set[str]) -> None:
         raise Problem(hint, "inputs", number)
     if "output" in step and not NAME.fullmatch(step["output"]):
         raise Problem(hint, "output", number)
+    if step.get("tools"):
+        _check_tools(step, number, modules)
 
 
 def _module_names(steps: list[Fields]) -> set[str]:
