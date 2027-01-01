@@ -55,6 +55,7 @@ class RefinementTests(StandaloneSkill):
         entry = self.brief.read_text(encoding="utf-8")
         detail = (read / "REFINE.md").read_text(encoding="utf-8")
         (read / "step-1.py").write_text(COUNT, encoding="utf-8")
+        expected_source = (read / "step-1.py").read_bytes()
         (report / "step-2.py").write_text("import sys\nprint(sys.argv[1])", encoding="utf-8")
         sut = self.library
 
@@ -63,7 +64,7 @@ class RefinementTests(StandaloneSkill):
 
         # Assert
         steps_after: list[dict[str, str]] = tomllib.loads((self.root / "skill.toml").read_text(encoding="utf-8"))["steps"]
-        self.assertEqual(steps_after[0]["source"], COUNT)
+        self.assertEqual(steps_after[0]["source"].encode("utf-8"), expected_source)
         self.assertEqual(steps_after[0]["verify"], "scripts/01-read/check-1.py")
         self.assertEqual(steps_after[1]["execute"], "scripts/02-print/step-2.py")
         self.assertNotIn("brief", steps_after[1])
