@@ -34,6 +34,9 @@ TEST_TIMEOUT_SECONDS: Final = 30
 CANCEL_POLL_SECONDS: Final = 0.2
 MAX_TIMEOUT_SECONDS: Final = 86_400
 IDENTIFIER: Final = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,47}")
+# Begin section folders
+SECTION_SCRIPT: Final = re.compile(r"scripts/[0-9]{2}(?:-[a-z0-9]+)*/(?:step|check)-[1-9][0-9]?\.py")
+# End section folders
 
 # A copied runner has no TeddyPath package to import these contracts from.
 _Output = TypeVar("_Output", covariant=True)
@@ -184,6 +187,15 @@ class ReadPlanUseCase:
         # Keep source copies, bindings, ordering and routing in the compatibility key.
         structural = [{k: v for k, v in item.items() if k not in ("name", "instruction", "brief")}
                       for item in steps if isinstance(item, dict)]
+        # Begin section folders
+        # Moving a generated file to a section leaves the corresponding flat checkpoint valid.
+        for number, step in enumerate(structural, 1):
+            for key, prefix in (("execute", "step"), ("verify", "check")):
+                path = step.get(key)
+                filename = f"{prefix}-{number}.py"
+                if isinstance(path, str) and SECTION_SCRIPT.fullmatch(path) and path.endswith("/" + filename):
+                    step[key] = "scripts/" + filename
+        # End section folders
         encoded = json.dumps({**data, "steps": structural}, sort_keys=True, default=str)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -704,6 +716,11 @@ def _require_output(step: Step, text: str) -> Failure | None:
 
 
 def _script_name(name: str) -> str:
+    # Begin section folders
+    # Only generated one-level card paths may extend the flat scripts directory.
+    if SECTION_SCRIPT.fullmatch(name):
+        return name.removeprefix("scripts/")
+    # End section folders
     path = Path(name)
     if path.parent != Path("scripts") or path.suffix != ".py" or ":" in path.name:
         raise ValueError(f"Missing or invalid script: {name}")
@@ -714,6 +731,13 @@ def _bundled_script(root: Path, name: str) -> Path:
     path = root / "scripts" / _script_name(name)
     if not path.is_file():
         raise ValueError(f"Missing or invalid script: {name}")
+    # Begin section folders
+    # A linked subfolder must not redirect a card, even to another folder in this skill.
+    if path.resolve() != path:
+        raise ValueError(f"Expected a file inside scripts: {name}")
+    if path.parent != root / "scripts":
+        return path
+    # End section folders
     if path.resolve().parent != root / "scripts" or path.is_symlink():
         raise ValueError(f"Expected a file inside scripts: {name}")
     return path
@@ -1217,6 +1241,11 @@ def _offline(event: str, arguments: tuple[object, ...]) -> None:
 
 folder: Path = Path(__file__).resolve().parent / "scripts"
 script: Path = Path(sys.argv[1]).resolve()
+# Begin section folders
+if script.parent.parent == folder and script.parent.name[:2].isdigit():
+    sys.path.append(str(folder))
+    folder = script.parent
+# End section folders
 if script.parent != folder or script.suffix != ".py":
     sys.exit("Expected a bundled Python file.")
 sys.addaudithook(_offline)
@@ -1268,6 +1297,9 @@ def _stage_test(root: Path, bundle: Path | dict[str, bytes], names: set[str], sh
     (root / "offline.py").write_bytes(_TEST_LAUNCHER)
     for name in sorted(names):
         target = scripts / _script_name(name)
+        # Begin section folders
+        target.parent.mkdir(exist_ok=True)
+        # End section folders
         if isinstance(bundle, Path):
             target.write_bytes(_bundled_script(bundle, name).read_bytes())
             continue

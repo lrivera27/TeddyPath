@@ -10,7 +10,8 @@ from typing import Final
 import unittest
 
 from teddypath.library import Library
-from teddypath.runner import State
+from teddypath.runner import State, TestSuite
+from teddypath.skills.definition import Fields
 
 
 COUNT: Final = """\
@@ -41,6 +42,34 @@ if not Path(sys.stdin.read()).is_file():
 
 def folder_bytes(root: Path) -> dict[str, bytes]:
     return {file.relative_to(root).as_posix(): file.read_bytes() for file in root.rglob("*") if file.is_file()}
+
+
+def label_steps(grouped: bool) -> list[Fields]:
+    steps: list[Fields] = [
+        {"id": "read", "script": "import sys\nprint(sys.argv[1])", "inputs": ["label"], "output": "raw",
+         "next_step": "normalize"},
+        {"id": "normalize", "inputs": ["raw"], "output": "clean", "next_step": "validate",
+         "modules": {"labels": "def format_label(text: str) -> str:\n    return ' '.join(text.split()).upper()"},
+         "script": "from shared.labels import format_label\nimport sys\nprint(format_label(sys.argv[1]))"},
+        {"id": "validate", "script": "import sys\nprint(sys.argv[1])", "inputs": ["clean"], "output": "checked",
+         "verify": "from shared.labels import format_label\nimport sys\n"
+                   "if sys.argv[1] != format_label('morning walk') or sys.stdin.read() != sys.argv[1]:\n"
+                   "    sys.exit('Unexpected label')", "next_step": "report"},
+        {"id": "report", "script": "import sys\nprint('[' + sys.argv[1] + ']', end='  ')", "inputs": ["checked"]},
+    ]
+    if grouped:
+        steps[1]["section"] = {"name": "Format", "count": 1}
+        steps[2]["section"] = {"name": "Quality", "count": 1}
+    return steps
+
+
+def label_suite() -> TestSuite:
+    return {"tests": [{"name": "Private label test", "case": {
+        "inputs": {"label": "morning   walk"},
+        "steps": {"read": [{"script": "real"}], "normalize": [{"script": "real"}],
+                  "validate": [{"script": "real", "check": "real"}], "report": [{"script": "real"}]},
+        "expect": {"path": ["read", "normalize", "validate", "report"], "stdout": "[MORNING WALK]  ", "blocked": None},
+    }}]}
 
 
 class SkillLibrary(unittest.TestCase):

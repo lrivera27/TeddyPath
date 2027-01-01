@@ -1,4 +1,4 @@
-// Generated files live at the root or one folder below it.
+// Build the preview tree from the same relative paths that will be written.
 {
   const dialog = id('files-dialog')
   const tree = id('file-tree')
@@ -71,9 +71,9 @@
     if (narrow.matches) sidebar(false)
   }
 
-  function item(path) {
-    const nested = path.includes('/')
-    const button = el('button', nested ? 'file-child' : '', path.split('/').pop())
+  function item(path, depth) {
+    const button = el('button', depth ? 'file-child' : '', path.split('/').pop())
+    button.style.setProperty('--depth', depth)
     button.dataset.path = path
     button.title = path
     button.prepend(icon(path.endsWith('.py') ? 'script' : 'file'))
@@ -81,25 +81,27 @@
     return button
   }
 
-  function list() {
-    const query = filter.value.trim().toLowerCase()
-    const matches = plan.files.filter(path => path.toLowerCase().includes(query))
-    const docs = matches.filter(path => !path.includes('/'))
+  function branch(paths, prefix, depth) {
     const folders = new Map()
-    for (const path of matches) {
-      if (!path.includes('/')) continue
-      const name = path.split('/')[0]
+    for (const path of paths) {
+      const slash = path.indexOf('/', prefix.length)
+      if (slash < 0) {
+        tree.append(item(path, depth))
+        visible.push(path)
+        continue
+      }
+      const name = path.slice(0, slash)
       if (!folders.has(name)) folders.set(name, [])
       folders.get(name).push(path)
     }
-    id('file-count').textContent = matches.length
-    tree.replaceChildren(...docs.map(item))
-    visible = [...docs]
     for (const [name, files] of folders) {
       const closed = folded.has(name)
       const folder = el('button', 'file-folder')
       folder.dataset.folder = name
-      folder.append(icon(closed ? 'right' : 'down'), icon('folder'), name, el('span', '', files.length))
+      folder.title = name
+      folder.style.setProperty('--depth', depth)
+      folder.append(icon(closed ? 'right' : 'down'), icon('folder'), el('b', '', name.slice(prefix.length)),
+        el('span', '', files.length))
       folder.setAttribute('aria-expanded', !closed)
       folder.onclick = () => {
         if (closed) folded.delete(name)
@@ -108,10 +110,17 @@
         tree.querySelector('[data-folder="' + name + '"]').focus()
       }
       tree.append(folder)
-      if (closed) continue
-      tree.append(...files.map(item))
-      visible.push(...files)
+      if (!closed) branch(files, name + '/', depth + 1)
     }
+  }
+
+  function list() {
+    const query = filter.value.trim().toLowerCase()
+    const matches = plan.files.filter(path => path.toLowerCase().includes(query))
+    id('file-count').textContent = matches.length
+    tree.replaceChildren()
+    visible = []
+    branch(matches, '', 0)
     if (!matches.length) tree.append(el('p', '', 'No matching files'))
     selection()
   }
@@ -148,6 +157,7 @@
     plan = await send('files', identity())
     filter.value = ''
     folded.clear()
+    for (const folder of Object.values(plan.folders || {})) folded.add(folder)
     sidebar(!narrow.matches)
     list()
     show('SKILL.md')

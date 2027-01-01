@@ -5,8 +5,80 @@ import time
 from typing import cast
 
 from teddypath.editor import Editor
-from teddypath.runner import MockCase, MockReport, TestSuite
-from tests.skills.fixture import SkillLibrary, folder_bytes
+from teddypath.runner import MockCase, MockReport, SuiteReport, TestSuite
+from tests.skills.fixture import SkillLibrary, folder_bytes, label_steps, label_suite
+
+
+def _complete(editor: Editor, data: dict[str, object]) -> object:
+    current = editor.request("POST", "/mock/run", data)
+    deadline = time.monotonic() + 8
+    while isinstance(current, dict) and "job" in current and time.monotonic() < deadline:
+        time.sleep(0.02)
+        current = editor.request("POST", "/mock/status", {"job": current["job"]})
+    return current
+
+
+class SectionSuiteTests(SkillLibrary):
+    def _reopen_and_run(self, saved: dict[str, object], names: list[str]) -> MockReport:
+        editor = Editor(self.profile)
+        self.addCleanup(editor.close)
+        opened = editor.request("POST", "/mock/suite", saved)
+        self.assertEqual(opened, {**self.version, **label_suite()})
+        assert isinstance(opened, dict)
+        data = dict(saved, mock=json.dumps({"tests": opened["tests"]}), approved=names)
+        report = cast(SuiteReport, _complete(editor, data))
+        self.assertTrue(report["passed"], report)
+        test = report["tests"][0]["result"]
+        assert "actual" in test
+        return test
+
+    def test_grouped_scripts_require_approval_of_their_actual_relative_paths(self) -> None:
+        # Arrange
+        saved = self.library.change("create", {"name": "Labels", "steps": label_steps(True)})
+        old = ["scripts/check-3.py", "scripts/step-1.py", "scripts/step-2.py", "scripts/step-3.py", "scripts/step-4.py"]
+        data = dict(saved, mock=json.dumps(label_suite()), approved=old)
+        sut = Editor(self.profile)
+        self.addCleanup(sut.close)
+
+        # Act
+        with self.assertRaises(ValueError) as error:
+            sut.request("POST", "/mock/run", data)
+
+        # Assert
+        self.assertIn("confirm", str(error.exception))
+
+    def test_grouping_and_ungrouping_preserve_the_saved_real_suite_and_its_exact_trace(self) -> None:
+        # Arrange
+        flat = self.library.change("create", {"name": "Labels", "steps": label_steps(False)})
+        before = folder_bytes(self.folder)
+        editor = Editor(self.profile)
+        data = dict(flat, mock=json.dumps(label_suite()), version="")
+        self.version = cast(dict[str, str], editor.request("POST", "/mock/store", data))
+        editor.close()
+        names = ["scripts/check-3.py", "scripts/step-1.py", "scripts/step-2.py", "scripts/step-3.py", "scripts/step-4.py"]
+        original = self._reopen_and_run(flat, names)
+        sut = self.library
+
+        # Act
+        grouped = sut.change("save", dict(flat, steps=label_steps(True)))
+        middle = self._reopen_and_run(grouped, [
+            "scripts/02-format/step-2.py", "scripts/03-quality/check-3.py", "scripts/03-quality/step-3.py",
+            "scripts/step-1.py", "scripts/step-4.py",
+        ])
+        installed = folder_bytes(self.folder)
+        restored = sut.change("save", dict(grouped, steps=label_steps(False)))
+        result = self._reopen_and_run(restored, names)
+
+        # Assert
+        self.assertEqual(middle, original)
+        self.assertEqual(result, original)
+        self.assertEqual(middle["actual"]["path"], ["read", "normalize", "validate", "report"])
+        self.assertEqual(len(middle["actual"]["calls"]), 4)
+        self.assertEqual(middle["trace"][2]["stdin"], "MORNING WALK")
+        self.assertTrue(middle["trace"][2]["real_check"])
+        self.assertEqual(middle["actual"]["stdout"], "[MORNING WALK]  ")
+        self.assertNotIn(b"Private label test", b"".join(installed.values()))
+        self.assertEqual(folder_bytes(self.folder), before)
 
 
 class OrderSuiteTests(SkillLibrary):
@@ -59,7 +131,11 @@ class OrderSuiteTests(SkillLibrary):
         opened = editor.request("POST", "/mock/suite", exported)
         self.assertEqual(opened, {**self.version, **json.loads(self.suite)})
         files = folder_bytes(target)
-        self.assertEqual(files.keys() - folder_bytes(self.folder).keys(), {"order-totals/references/section-1.md"})
+        self.assertEqual(set(files), {
+            "order-totals/SKILL.md", "order-totals/skill.toml", "order-totals/scripts/run.py",
+            "order-totals/scripts/01-calculate/GUIDE.md", "order-totals/scripts/01-calculate/step-1.py",
+            "order-totals/scripts/01-calculate/step-2.py", "order-totals/scripts/01-calculate/check-2.py",
+        })
         self.assertNotIn(b"Reject a negative total", b"".join(files.values()))
 
 
@@ -83,12 +159,7 @@ class SuiteEditorTests(SkillLibrary):
         return cast(dict[str, str], self.sut.request("POST", "/mock/store", data))
 
     def _run(self, data: dict[str, object]) -> MockReport:
-        current = self.sut.request("POST", "/mock/run", data)
-        deadline = time.monotonic() + 8
-        while isinstance(current, dict) and "job" in current and time.monotonic() < deadline:
-            time.sleep(0.02)
-            current = self.sut.request("POST", "/mock/status", {"job": current["job"]})
-        return cast(MockReport, current)
+        return cast(MockReport, _complete(self.sut, data))
 
     def test_reopening_the_editor_lists_both_tests_without_changing_the_draft(self) -> None:
         # Arrange

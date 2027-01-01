@@ -1,10 +1,9 @@
 from dataclasses import dataclass
-from importlib.resources import files
 
 from ...contracts import Failure, Result, Success
-from ..definition import Definition, Fields, Problem, Step, fields_for, slug_for
+from ..definition import Definition, Fields, Problem, SectionFolder, Step, fields_for, slug_for
 from ..entry import MAX_ENTRY_BYTES, RUNNER, entry
-from .render import refinement, run_guide, workflow_files
+from .render import refinement_files, run_guide, runner_source, workflow_files
 from .sections import section_guides
 from .validation import Workflow, validate
 
@@ -15,6 +14,7 @@ class SkillPlan:
     files: dict[str, bytes]
     inputs: list[str]
     format: str
+    sections: dict[int, SectionFolder]
 
 
 class PlanSkillUseCase:
@@ -54,7 +54,7 @@ class PlanSkillUseCase:
 
         if any("brief" in step for step in steps):
             kind = "Agent handoff"
-            bundle["REFINE.md"] = refinement(skill, steps)
+            bundle.update(refinement_files(skill, steps, workflow))
             guide += "\nFor refinement only, read [REFINE.md](REFINE.md). If a script is missing, request refinement."
 
         if workflow.sections:
@@ -66,7 +66,7 @@ class PlanSkillUseCase:
         if not skill["model_invocable"]:
             bundle["agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 
-        bundle[RUNNER] = files("teddypath").joinpath("runner.py").read_bytes().replace(b"\r\n", b"\n")
+        bundle[RUNNER] = runner_source(bool(workflow.sections))
         contents = {"SKILL.md": entry(skill, slug, guide), **bundle}
 
-        return SkillPlan(slug, contents, workflow.inputs, kind)
+        return SkillPlan(slug, contents, workflow.inputs, kind, workflow.sections)

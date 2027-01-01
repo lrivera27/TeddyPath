@@ -143,7 +143,10 @@
           <textarea id="section-instruction" rows="3" maxlength="4000" placeholder="What should the model keep in mind here?"></textarea>
           <p class="hint">Guides model steps in this section. Scripts run automatically.</p>
         </div>
-        <div class="section-exit row"><span data-icon="outgoing"></span><span id="section-resume"></span></div>
+        <div id="section-links" hidden>
+          <h3 data-icon="outgoing">Links to other steps</h3>
+          <div id="section-targets"></div>
+        </div>
         <button id="open-section" class="secondary" data-icon="folder">Open section</button>
       </section>
       <section id="order-panel">
@@ -236,7 +239,7 @@
           <label for="group-end">Include this step through</label>
           <select id="group-end"></select>
           <button id="group" class="link" data-icon="folder">Create section</button>
-          <p class="hint">Keep the same execution order. Enter on the first step and leave from the last.</p>
+          <p class="hint">Group these cards and their files. Their order, links and loops stay the same.</p>
         </details>
         <div class="section-title row"><h3>Inputs &amp; output</h3><span>Optional</span></div>
         <label for="inputs">Input names</label>

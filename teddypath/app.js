@@ -330,7 +330,8 @@ onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('C
 
 // Authoring view. A card's position never participates in the serialized step.
 function editable(step, other = {}) {
-  const instructionObject = typeof step !== 'string' && 'instruction' in step && Object.keys(step).length === 1
+  const instructionObject = typeof step !== 'string' && 'instruction' in step &&
+    (Object.keys(step).length === 1 || step.section?.object_instruction === true)
   if (typeof step === 'string') step = {instruction:step}
   const kind = 'script' in step || 'brief' in step ? 'script' : 'python' in step ? 'python' : 'instruction'
   const describe = kind === 'script' ? 'brief' in step : !other.script
@@ -372,6 +373,8 @@ function definition() {
     const header = {name:card.title.trim(), count:card.children.length}
     if (card.text.trim()) header.instruction = card.text.trim()
     const entry = steps[card.number - 1]
+    // Adding a header wraps plain text as an object. Remember a pre-existing object for ungroup.
+    if (card.children[0].instructionObject && card.children[0].kind === 'instruction') header.object_instruction = true
     steps[card.number - 1] = {...(typeof entry === 'string' ? {instruction:entry} : entry), section:header}
   }
   return {name:state.name, description:state.description, model_invocable:state.model_invocable,
@@ -408,11 +411,8 @@ const owner = step => state.cards.find(card => card.children?.includes(step))
 
 // The main board has one proxy per section. The runner and test suite still see only real steps.
 function sectionCard(children, header) {
-  return {kind:'section', title:header.name, text:header.instruction || '', children, connectors:{},
-    get number() { return this.children[0].number },
-    get stepId() { return this.children[0].stepId },
-    get next_step() { return this.children.at(-1).next_step },
-    get routes() { return this.children.at(-1).routes }}
+  return {kind:'section', title:header.name, text:header.instruction || '', children, connectors:{}, routes:[],
+    get number() { return this.children[0].number }}
 }
 
 function numberSteps() {
@@ -635,16 +635,38 @@ function orderList(section) {
   id('step-count').textContent = stepCount(section ? cards.length : state.steps.length)
 }
 
+function linkedTitle(step, title) {
+  const group = owner(step)
+  return group ? group.title + ' · ' + title : title
+}
+
+function sectionLinks(section) {
+  const paths = destinationsFor(state.steps)
+  const links = new Set()
+  for (const step of section.children) {
+    const targets = paths[step.number-1].map(index => state.steps[index])
+    if (step.loopStart) targets.push(step.loopStart)
+    for (const target of targets) {
+      if (!section.children.includes(target)) links.add(target)
+    }
+  }
+  const list = id('section-links')
+  list.hidden = !links.size
+  const buttons = [...links].map(step => {
+    const name = linkedTitle(step, stepName(step, step.number-1))
+    const button = el('button', 'link', cardRank(step) + ' · ' + name)
+    button.title = 'Go to ' + name
+    button.onclick = () => locateStep(step.number-1)
+    return button
+  })
+  id('section-targets').replaceChildren(...buttons)
+}
+
 function sectionDetails(section, focus) {
   id('section-name').value = section.title
   id('section-instruction').value = section.text
   id('open-section').hidden = Boolean(state.inside)
-  const last = section.children.at(-1)
-  const next = last.next_step ? state.steps.find(s => s.stepId === last.next_step) : state.steps[last.number]
-  const target = next && (owner(next) || next)
-  id('section-resume').textContent = last.routes.length ? 'Step ' + last.number + ' chooses the next path by result.' :
-    target ? 'Continues at ' + cardRank(target) + ' · ' + stepName(target, target.number-1).slice(0,48) :
-    last.next_step && last.next_step !== 'END' ? 'Check the last step’s destination.' : 'Finishes the skill.'
+  sectionLinks(section)
   orderList(section)
   if (focus) id('section-name').focus()
 }
@@ -703,11 +725,10 @@ function stepSettings(step, index) {
   routeSettings()
   moduleSettings()
   id('loop-settings').open = Boolean(step.loopStart)
-  const starts = board.steps.slice(0,index+1).filter(s => !s.children)
+  const starts = state.steps.slice(0,step.number)
   id('loop_from').replaceChildren(new Option('Off', ''), ...starts.map(s =>
-    new Option(s === step ? 'This step only' : 'From ' + s.number + ' · ' + stepName(s,s.number-1).slice(0,32), s.number-1)))
-  if (step.loopStart && !starts.includes(step.loopStart))
-    id('loop_from').add(new Option('Outside this board · choose again', step.loopStart.number-1))
+    new Option(s === step ? 'This step only' : 'From ' + s.number + ' · ' +
+      linkedTitle(s, stepName(s,s.number-1).slice(0,32)), s.number-1)))
   id('loop_from').value = step.loopStart ? state.steps.indexOf(step.loopStart) : ''
   id('passes').value = step.passes
   loopLabel()
@@ -728,15 +749,12 @@ function stepSettings(step, index) {
 }
 
 function destinations(select, value, prompt) {
-  const canLeave = !state.inside || current() === board.steps.at(-1)
-  const targets = state.inside ? [...board.steps] : []
-  if (canLeave) targets.push(...state.cards.filter(s => s !== state.inside))
-  const names = new Set(targets.map(s => s.stepId).filter(Boolean))
-  if (canLeave) names.add('END')
+  const names = new Set(state.steps.map(s => s.stepId).filter(Boolean))
+  names.add('END')
   if (value) names.add(value)
   select.replaceChildren(new Option(prompt, ''), ...Array.from(names, name => {
-    const card = targets.find(s => s.stepId === name)
-    const title = card?.children ? card.title + ' · ' + name : name
+    const card = state.steps.find(s => s.stepId === name)
+    const title = card ? linkedTitle(card, name) : name
     return new Option(name === 'END' ? 'Finish' : title, name)
   }))
   select.value = value
@@ -1464,9 +1482,10 @@ perform(initialize)
     for (const test of cases) {
       if (test.problem) continue
       for (const [key, replies] of Object.entries(test.case.steps)) {
-        const number = cards.get(key).index + 1
-        if (replies.some(r => r.script === 'real')) names.add('scripts/step-' + number + '.py')
-        if (replies.some(r => r.check === 'real')) names.add('scripts/check-' + number + '.py')
+        const index = cards.get(key).index
+        const folder = plan.folders?.[index] || 'scripts'
+        if (replies.some(r => r.script === 'real')) names.add(folder + '/step-' + (index+1) + '.py')
+        if (replies.some(r => r.check === 'real')) names.add(folder + '/check-' + (index+1) + '.py')
       }
     }
     return [...names].sort()
@@ -1507,8 +1526,10 @@ perform(initialize)
     const names = current ? realNames([current]) : []
     id('mock-mode').hidden = !current || !!current.problem || !state.steps.some(s => s.verify || s.kind === 'script' && !s.describe)
     id('mock-mode').replaceChildren(icon('python'), names.length ? 'Mock all' : 'Use real Python')
-    id('mock-config').textContent = names.length ?
-      'Real Python · ' + names.map(path => path.split('/').pop()).join(', ') : 'All steps use sample data.'
+    const files = names.map(path => path.slice('scripts/'.length))
+    const fileSummary = plan.folders && files.length > 3 ? files.length + ' files' : files.join(', ')
+    id('mock-config').textContent = names.length ? 'Real Python · ' + fileSummary : 'All steps use sample data.'
+    id('mock-config').title = files.join('\n')
     id('mock-config').classList.toggle('real', !!names.length)
   }
 
@@ -1605,7 +1626,7 @@ perform(initialize)
   }
 
   function cardSummary({step, index}) {
-    const title = stepName(step, index)
+    const title = linkedTitle(step, stepName(step, index))
     const summary = el('summary', 'row')
     const name = el('b', 'grow', title)
     name.title = title
@@ -1804,7 +1825,7 @@ perform(initialize)
   function visitName(key) {
     const card = cards.get(key)
     if (!card) return key
-    return card.step.title.trim() || 'Step ' + (card.index + 1)
+    return linkedTitle(card.step, card.step.title.trim() || 'Step ' + (card.index + 1))
   }
 
   function outcome(actual) {

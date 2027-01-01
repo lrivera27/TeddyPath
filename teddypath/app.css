@@ -286,8 +286,10 @@ body:is([data-page=library],[data-page=setup]) #breadcrumbs,body:not([data-page=
 .card.section .step-strip { gap:11px }
 .card.section .step-strip .emblem { width:25px; height:25px; border-radius:7px }
 .card.section .step-strip .icon { width:15px; height:15px }
-.section-exit { background:var(--soft); padding:12px; font-size:13px; border-radius:9px; margin-top:18px; overflow-wrap:anywhere }
-.section-exit .icon { display:block; color:var(--deep) }
+#section-links { background:var(--soft); padding:12px 14px 8px; border-radius:9px; margin-top:18px }
+#section-links h3 { display:flex; align-items:center; gap:7px; font-size:12.5px; margin:0 0 3px }
+#section-links .icon { color:var(--deep) }
+#section-targets button { display:block; max-width:100%; text-align:left; text-overflow:ellipsis; overflow:hidden }
 #open-section { width:100%; margin-top:12px; color:var(--deep) }
 #group { margin-top:8px }
 

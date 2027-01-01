@@ -45,12 +45,13 @@
 #file-tree { border-top:1px solid var(--divider); padding:8px; overflow:auto }
 #file-tree button { width:100%; justify-content:flex-start; position:relative }
 #file-tree svg { color:var(--muted); width:16px }
-#file-tree .file-folder { font-weight:560 }
+#file-tree .file-folder { font-weight:560; padding-left:calc(7px + 17px * var(--depth)) }
+#file-tree .file-folder b { font-weight:inherit; overflow:hidden; text-overflow:ellipsis }
 #file-tree .file-folder svg:first-child { width:13px }
 #file-tree .file-folder svg:nth-child(2) { color:var(--info) }
 #file-tree .file-folder span { margin-left:auto; color:var(--muted); font:11px var(--mono) }
-#file-tree .file-child { padding-left:24px }
-#file-tree .file-child::before { content:""; position:absolute; inset:0 auto 0 13px; border-left:1px solid var(--line) }
+#file-tree .file-child { padding-left:calc(7px + 17px * var(--depth)) }
+#file-tree .file-child::before { content:""; position:absolute; inset:0 auto 0 calc(17px * var(--depth) - 4px); border-left:1px solid var(--line) }
 #file-tree button[aria-current=true] {
   color:var(--selected); background:var(--select); font-weight:620; box-shadow:inset 2px 0 var(--accent);
 }

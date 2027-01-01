@@ -249,6 +249,16 @@ class RoutingBoardTests(unittest.TestCase):
         # Assert
         self.assertEqual(title, "true|true|true")
 
+    def test_reopening_then_ungrouping_keeps_plain_and_object_instructions(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("forms")
+
+        # Assert
+        self.assertEqual(title, "true")
+
     def test_refresh_keeps_the_selected_section_on_the_current_board(self) -> None:
         # Arrange
         sut = self._section_board
@@ -288,6 +298,46 @@ class RoutingBoardTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(title, "2|3|true|4|true")
+
+    def test_parent_projects_all_edges_and_links_open_the_actual_remote_steps(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("cross")
+
+        # Assert
+        self.assertEqual(title, "6|Inspect · middle|2|Evidence|proof|Inspect|first|done|true|true")
+
+    def test_opposite_section_links_use_separate_arrows_for_the_retry(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("opposite")
+
+        # Assert
+        self.assertEqual(title, "true|true|true")
+
+    def test_file_browser_collapses_sections_and_finds_nested_checks(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("files")
+
+        # Assert
+        self.assertEqual(title, "2|Read once|1|scripts/02-check/check-2.py")
+
+    def test_grouping_does_not_change_a_loop_that_starts_on_another_board(self) -> None:
+        # Arrange
+        sut = self._section_board
+
+        # Act
+        title = sut("loop")
+
+        # Assert
+        self.assertEqual(title, "From 2 · Notes · Read|2|true")
 
     def test_stepping_inside_and_moving_cards_retains_both_layouts_and_the_plan(self) -> None:
         # Arrange

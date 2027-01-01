@@ -4,7 +4,7 @@ from typing import Final
 from ..contracts import Failure, Result, Success
 from ..library.shared.history import Point, Position
 from ..library.shared.records import Skill
-from ..skills.definition import Step, section_ranges
+from ..skills.definition import Step, section_folders
 
 
 # Card width plus horizontal spacing in board.js
@@ -52,7 +52,7 @@ class AppendStepsUseCase:
         return None
 
     def _extend(self, steps: list[Step], positions: list[Position], count: int) -> list[Position]:
-        sections = section_ranges(steps)
+        sections = section_folders(steps)
         visible: list[Point] = [point.get("section", point) for i, point in enumerate(positions)
                                 if i not in sections or sections[i].start == i]
         right = max(point["x"] for point in visible)

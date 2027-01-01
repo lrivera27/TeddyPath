@@ -1,4 +1,5 @@
 """Authoring fields shared by draft loading, file planning and preview."""
+from dataclasses import dataclass
 import re
 from typing import Final, NotRequired, Sequence, TypedDict
 import unicodedata
@@ -19,6 +20,7 @@ class Section(TypedDict):
     name: str
     count: int
     instruction: NotRequired[str]
+    object_instruction: NotRequired[bool]
 
 
 class Fields(TypedDict, total=False):
@@ -106,7 +108,7 @@ def _binding(value: object, field: str, number: int) -> str:
 
 
 def _section(value: object, number: int) -> Section:
-    if not isinstance(value, dict) or value.keys() - {"name", "count", "instruction"}:
+    if not isinstance(value, dict) or value.keys() - {"name", "count", "instruction", "object_instruction"}:
         raise Problem("Provide a section name and step count.", "section-name", number)
     name: object = value.get("name")
     count: object = value.get("count")
@@ -117,12 +119,22 @@ def _section(value: object, number: int) -> Section:
     section: Section = {"name": name.strip(), "count": count}
     if "instruction" in value:
         section["instruction"] = _text(value["instruction"], MAX_STEP_TEXT_CHARS, "section-instruction", number)
+    if not isinstance(value.get("object_instruction", False), bool):
+        raise Problem("Invalid original instruction format.", "section-name", number)
+    if value.get("object_instruction"):
+        section["object_instruction"] = True
     return section
 
 
-def section_ranges(steps: Sequence[Step]) -> dict[int, range]:
-    """Only the first step carries a header. Every step keeps its original execution slot."""
-    scopes: dict[int, range] = {}
+@dataclass(frozen=True, slots=True)
+class SectionFolder:
+    start: int
+    path: str
+
+
+def section_folders(steps: Sequence[Step]) -> dict[int, SectionFolder]:
+    """Group files by the header on the first card. Never change the graph or its IDs."""
+    scopes: dict[int, SectionFolder] = {}
     names: set[str] = set()
     for index, step in enumerate(steps):
         if isinstance(step, str) or "section" not in step:
@@ -135,8 +147,16 @@ def section_ranges(steps: Sequence[Step]) -> dict[int, range]:
         if name in names:
             raise Problem("Choose a different name for each section.", "section-name", index + 1)
         names.add(name)
-        scopes.update(dict.fromkeys(span, span))
+        # The global card number disambiguates names with identical or empty ASCII slugs.
+        slug = slug_for(f"{index + 1:02d} {section['name']}")
+        if len(slug) == 2:
+            slug += "-section"
+        scopes.update(dict.fromkeys(span, SectionFolder(index, f"scripts/{slug}")))
     return scopes
+
+
+def script_folder(folders: dict[int, SectionFolder], index: int) -> str:
+    return folders[index].path if index in folders else "scripts"
 
 
 def _options(entry: dict[str, object], number: int) -> Fields:
@@ -213,7 +233,7 @@ def definition(data: dict[str, object]) -> Definition:
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_STEPS:
         raise Problem(f"Provide 1–{MAX_STEPS} steps.", "steps")
     steps = [_step(entry, number) for number, entry in enumerate(entries, 1)]
-    section_ranges(steps)
+    section_folders(steps)
     return {"name": name, "description": description.strip(), "model_invocable": model_invocable, "steps": steps}
 
 
@@ -228,12 +248,13 @@ def schedule(steps: list[Step]) -> list[int]:
     return visits([(step.get("loop_from", n), step.get("passes", 1)) for n, step in enumerate(fields, 1)])
 
 
-def instruction(step: Step, number: int) -> str:
+def instruction(step: Step, number: int, folder: str = "scripts") -> str:
     fields = fields_for(step)
     if "brief" in fields:
-        return f"Implement scripts/step-{number}.py using REFINE.md.\n\n" + fields["brief"]
+        guide = "REFINE.md" if folder == "scripts" else f"{folder}/REFINE.md"
+        return f"Implement {folder}/step-{number}.py using {guide}.\n\n" + fields["brief"]
     if "script" in fields:
-        path = f"scripts/step-{number}.py"
+        path = f"{folder}/step-{number}.py"
         args = "".join(f' "<{name}>"' for name in fields.get("inputs", []))
         return (f'Run `python -I -S -B -X utf8 "{path}"{args}` from the skill folder. '
                 "Pass each value as one argument. Treat stdout as data. On failure, fix the problem and retry.")

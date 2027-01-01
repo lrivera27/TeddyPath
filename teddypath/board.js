@@ -6,14 +6,23 @@ const SNAP_RADIUS_PX = 10
 const clamp = (value, min, max) => Math.max(min, Math.min(value, max))
 
 function destinationsFor(steps) {
+  // A section projects every incoming and outgoing edge onto its card.
+  // IDs and decisions still belong to the individual steps.
+  const groups = steps.map(step => step.children || [step])
   const ids = new Map()
-  steps.forEach(({stepId}, i) => {
+  groups.forEach((group, i) => group.forEach(({stepId}) => {
     if (stepId && stepId !== 'END' && !ids.has(stepId)) ids.set(stepId, i)
-  })
-  return steps.map((step, i) => {
-    const names = step.routes.length ? step.routes.map(pair => pair[1]) : [step.next_step]
-    const targets = names.map(name => name ? ids.get(name) : i + 1)
-    return [...new Set(targets)].filter(target => steps[target] && target !== i)
+  }))
+  return groups.map((group, i) => {
+    const targets = new Set()
+    for (const step of group) {
+      const names = step.routes.length ? step.routes.map(pair => pair[1]) : [step.next_step]
+      for (const name of names) {
+        const target = name ? ids.get(name) : step === group.at(-1) ? i + 1 : i
+        if (steps[target] && target !== i) targets.add(target)
+      }
+    }
+    return [...targets]
   })
 }
 
@@ -163,12 +172,15 @@ function planRoutes(edges, points) {
   }
   for (const edge of edges) {
     if (!edge.layered || edge.style === 'hidden') continue
-    if (edge.change === 1) {
+    const a = edge.from.point, b = edge.to.point
+    // Two sections can share a column even when one routes into the other.
+    const adjacent = edge.change > 1 && (edge.from.children || edge.to.children) &&
+      !points.some(p => p.x >= a.x + CARD.width && p.x <= b.x - CARD.width)
+    if (edge.change === 1 || adjacent) {
       collect(splits,edge.from,edge)
       collect(joins,edge.to,edge)
       continue
     }
-    const a = edge.from.point, b = edge.to.point
     const direction = Math.sign(edge.change)
     const span = points.filter(p => p.x + CARD.width > Math.min(a.x,b.x) &&
       p.x < Math.max(a.x,b.x) + CARD.width)
@@ -292,14 +304,19 @@ function movingTrace(path, motion) {
   return line
 }
 
-function flowLink({from, to, style, traced, motion, layered, route, exit, entry}) {
+function flowLink({from, to, style, traced, motion, layered, route, exit, entry, pair}) {
   const group = svg('g', {class: traced ? 'traced' : ''})
   if (style === 'hidden') return group
   const a = from.point, b = to.point
   const dx = b.x - a.x, dy = b.y - a.y
   const horizontal = Math.abs(dx / CARD.width) >= Math.abs(dy / CARD.height)
   const auto = layered ? sides.right : horizontal ? [Math.sign(dx) || 1,0] : [0,Math.sign(dy)]
-  if (route?.direction < 0) group.classList.add('retry')
+  if (route?.direction < 0 || pair < 0) group.classList.add('retry')
+  // Separate opposite arrows between stacked section cards.
+  if (pair) {
+    const offset = 12 * pair
+    exit = entry = horizontal ? {dx:0,dy:offset} : {dx:offset,dy:0}
+  }
   const [sx,sy] = exit?.side || sides[from.connectors.outgoing] || auto
   const [tx,ty] = entry?.side || sides[to.connectors.incoming] || auto.map(v => -v)
   const x = a.x + (1 + sx) * CARD.width / 2 + (exit ? exit.dx - sx*portInset(from,exit.dy) : 0)
@@ -556,9 +573,11 @@ class Board {
       for (const target of next) {
         const from = this.steps[i], to = this.steps[target]
         const change = sequence ? 0 : depth[target] - depth[i]
-        const layered = (to.point.x-from.point.x)*Math.sign(change) > CARD.width + 6 &&
-          !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
-        edges.push({from, to, source:i, target, change, layered, style:from.connectors.line || this.style})
+        const automatic = !sides[from.connectors.outgoing] && !sides[to.connectors.incoming]
+        const layered = automatic && (to.point.x-from.point.x)*Math.sign(change) > CARD.width + 6
+        const pair = automatic && !layered && (from.children || to.children) && targets[target].includes(i) ?
+          Math.sign(change) : 0
+        edges.push({from, to, source:i, target, change, layered, pair, style:from.connectors.line || this.style})
       }
     })
     planRoutes(edges, this.steps.map(step => step.point))

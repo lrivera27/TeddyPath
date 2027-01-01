@@ -38,6 +38,38 @@ class RefinementTests(StandaloneSkill):
         self.assertIn("step-1.py", self._blocked(result))
         self._progress(0)
 
+    def test_section_briefs_link_only_their_own_scripts_and_import_them_from_the_same_folder(self) -> None:
+        # Arrange
+        steps = [
+            {"section": {"name": "Read", "count": 1}, "brief": "Count words",
+             "inputs": ["document"], "output": "count", "verify": POSITIVE},
+            {"section": {"name": "Print", "count": 1}, "brief": "Print the count", "inputs": ["count"]},
+        ]
+        saved = self.library.change("create", dict(self.brief_data, steps=steps))
+        read = self.root / "scripts/01-read"
+        report = self.root / "scripts/02-print"
+        entry = self.brief.read_text(encoding="utf-8")
+        detail = (read / "REFINE.md").read_text(encoding="utf-8")
+        (read / "step-1.py").write_text(COUNT, encoding="utf-8")
+        (report / "step-2.py").write_text("import sys\nprint(sys.argv[1])", encoding="utf-8")
+        sut = self.library
+
+        # Act
+        imported = sut.change("sync", saved)
+        sut.change("save", imported)
+
+        # Assert
+        self.assertIn("[Read](scripts/01-read/REFINE.md)", entry)
+        self.assertIn("[Print](scripts/02-print/REFINE.md)", entry)
+        self.assertNotIn("step-1.py", entry)
+        self.assertIn("scripts/01-read/step-1.py", detail)
+        self.assertIn("scripts/01-read/check-1.py", detail)
+        self.assertIn("Count words", detail)
+        self.assertNotIn("Print the count", detail)
+        self.assertFalse(self.script.exists())
+        self.assertEqual((read / "step-1.py").read_text(encoding="utf-8"), COUNT)
+        self.assertEqual(list(self.root.rglob("REFINE.md")), [])
+
     def test_new_implementation_can_resume_the_pending_run(self) -> None:
         # Arrange
         self.library.change("create", self.brief_data)

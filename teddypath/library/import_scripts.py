@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from ..contracts import Failure, Result, Success
 from ..shared.files import linked
-from ..skills.definition import MAX_SCRIPT_BYTES, Step, fields_for
+from ..skills.definition import MAX_SCRIPT_BYTES, Step, fields_for, script_folder, section_folders
 from .shared.alternates import AlternateText
 from .shared.manifest import matches
 from .shared.records import Skill
@@ -60,13 +60,19 @@ def _read(folder: Path, steps: list[Step], manifest: dict[str, str]) -> Implemen
         raise ValueError("Expected a regular skill and scripts folder.")
     updated = manifest.copy()
     result = steps.copy()
+    folders = section_folders(steps)
     for i, step in enumerate(steps):
         fields = fields_for(step).copy()
         if "brief" not in fields:
             continue
-        name = f"scripts/step-{i+1}.py"
+        directory = script_folder(folders, i)
+        # Earlier section drafts issued their unfinished briefs in the flat scripts folder.
+        if directory != "scripts" and f"{directory}/GUIDE.md" not in manifest:
+            directory = "scripts"
+        name = f"{directory}/step-{i+1}.py"
         file = folder / name
-        if not file.is_file() or linked(file) or file.stat().st_size > MAX_SCRIPT_BYTES:
+        if (not file.parent.is_dir() or linked(file.parent) or not file.is_file()
+                or linked(file) or file.stat().st_size > MAX_SCRIPT_BYTES):
             raise ValueError(f"Expected {name} up to 64 KiB. Ask your agent to finish REFINE.md first.")
         data = file.read_bytes()
         updated[name] = hashlib.sha256(data).hexdigest()

@@ -1,6 +1,7 @@
 """Sections group existing cards without becoming extra steps in a run."""
 import json
 from pathlib import Path
+import shutil
 import tomllib
 
 from teddypath.library import Library
@@ -37,19 +38,18 @@ class SectionRunTests(StandaloneSkill):
         parent = self._stdout(sut.next("decision=approve"))
 
         # Assert
-        self.assertIn("[Approval](references/section-2.md)", entry)
+        self.assertIn("[Approval](scripts/02-approval/GUIDE.md)", entry)
         self.assertNotIn("Use the receipt", entry)
         self.assertNotIn("Ask for approval", entry)
         self.assertIn("Use the receipt as evidence.", guide)
-        self.assertIn("[main plan](../SKILL.md) at card 5", guide)
-        self.assertIn("(section-4.md)", guide)
+        self.assertIn("[main plan](../../SKILL.md)", guide)
         self.assertNotIn("Record the missing evidence", guide)
-        self.assertEqual(reference, "references/section-2.md")
+        self.assertEqual(reference, "scripts/02-approval/GUIDE.md")
         self.assertIn("Ask for approval.", first)
-        self.assertNotIn("section-4.md", first)
+        self.assertNotIn("04-exception", first)
         self.assertNotIn("Draft the expense report.", first)
         self.assertIn("Main plan · Card 5", parent)
-        self.assertNotIn("references/", parent)
+        self.assertNotIn("GUIDE.md", parent)
         self.assertEqual(sut.next("report=Approved").stdout, b"Approved  ")
 
     def test_failed_check_stays_in_the_section_and_corrected_answer_can_branch(self) -> None:
@@ -65,8 +65,8 @@ class SectionRunTests(StandaloneSkill):
         # Assert
         self.assertIn("Bad decision", blocked)
         self.assertNotIn("decision", pending)
-        self.assertIn("references/section-4.md", other)
-        self.assertNotIn("section-2.md", other)
+        self.assertIn("scripts/04-exception/GUIDE.md", other)
+        self.assertNotIn("02-approval", other)
         parent = self._stdout(sut.next("@result=Receipt missing"))
         self.assertIn("Main plan · Card 5", parent)
         self.assertIn("Receipt missing", parent)
@@ -85,15 +85,15 @@ class SectionRunTests(StandaloneSkill):
     def test_bypassed_section_exposes_no_guide_or_instruction(self) -> None:
         # Arrange
         sut = self._copy(_review())
-        (self.copy / "references/section-2.md").unlink()
-        (self.copy / "references/section-4.md").unlink()
+        shutil.rmtree(self.copy / "scripts/02-approval")
+        shutil.rmtree(self.copy / "scripts/04-exception")
 
         # Act
         result = self._stdout(sut.start("amount=20"))
 
         # Assert
         self.assertIn("Draft the expense report.", result)
-        self.assertNotIn("references/", result)
+        self.assertNotIn("GUIDE.md", result)
         self.assertNotIn("approval", result)
         self.assertEqual(sut.next("report=Small expense").stdout, b"Small expense  ")
 
@@ -112,9 +112,55 @@ class SectionRunTests(StandaloneSkill):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"4  ")
         self.assertEqual(self._progress(3)["words"], "4")
-        guide = (self.copy / "references/section-1.md").read_text(encoding="utf-8")
-        self.assertIn("After the final pass of card 1", guide)
-        self.assertIn("at card 2", guide)
+        self.assertTrue((self.copy / "scripts/01-read/GUIDE.md").is_file())
+
+    def test_branches_can_cross_both_ways_and_start_in_the_middle_of_a_section(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Route review", "steps": [
+            {"script": "print('fast')", "routes": {"full": "first", "fast": "middle"}},
+            {"id": "first", "section": {"name": "Inspect", "count": 2},
+             "instruction": "Compare details.", "next_step": "done"},
+            {"id": "middle", "instruction": "Choose evidence.", "next_step": "proof"},
+            {"id": "revise", "section": {"name": "Evidence", "count": 2},
+             "instruction": "Correct the record.", "next_step": "first"},
+            {"id": "proof", "script": "print('revise')", "routes": {"revise": "revise", "ok": "done"}},
+            {"id": "done", "instruction": "Finish."},
+        ]})
+
+        # Act
+        middle = self._stdout(sut.start())
+        revise = self._stdout(sut.next())
+        first = self._stdout(sut.next("@result=Corrected"))
+        done = self._stdout(sut.next("@result=Matches"))
+
+        # Assert
+        self.assertIn("Card 3 · [Guide](scripts/02-inspect/GUIDE.md)", middle)
+        self.assertIn("Card 4 · [Guide](scripts/04-evidence/GUIDE.md)", revise)
+        self.assertIn("Card 2 · [Guide](scripts/02-inspect/GUIDE.md)", first)
+        self.assertIn("Main plan · Card 6", done)
+        self.assertEqual(self._stdout(sut.next()).strip(), "DONE")
+
+    def test_fixed_loop_can_begin_and_end_in_different_sections(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Read twice", "steps": [
+            {"section": {"name": "Read", "count": 2}, "instruction": "Prepare."},
+            {"instruction": "Read.", "output": "note"},
+            {"section": {"name": "Check", "count": 1}, "inputs": ["note"],
+             "script": "import sys\nprint(sys.argv[1])", "loop_from": 2, "passes": 2},
+            {"script": "import sys\nprint(sys.argv[1], end='')", "inputs": ["note"]},
+        ]})
+        self._stdout(sut.start())
+        first = self._stdout(sut.next("@result=Ready"))
+
+        # Act
+        again = self._stdout(sut.next("note=first"))
+        result = self._stdout(sut.next("note=second"))
+
+        # Assert
+        self.assertIn("Card 2 · [Guide](scripts/01-read/GUIDE.md)", first)
+        self.assertIn("Card 2 · [Guide](scripts/01-read/GUIDE.md)", again)
+        self.assertIn('Previous result = "first"', again)
+        self.assertEqual(result, "second")
 
 
 class SectionBoardTests(SkillLibrary):
@@ -201,12 +247,12 @@ class SectionBoardTests(SkillLibrary):
         self.assertEqual(restored["layout"], layout)
         self.assertTrue(restored["pending"])
         self.assertEqual(folder_bytes(self.folder), published)
-        self.assertNotIn("review/references/section-1.md", published)
+        self.assertNotIn("review/scripts/01-notes/GUIDE.md", published)
 
     def test_externally_edited_guide_is_protected(self) -> None:
         # Arrange
         saved = self.library.change("create", _review())
-        path = Path(str(saved["destination"])) / "references/section-2.md"
+        path = Path(str(saved["destination"])) / "scripts/02-approval/GUIDE.md"
         path.write_text("Keep this edit", encoding="utf-8")
         sut = self.library
 
@@ -217,7 +263,7 @@ class SectionBoardTests(SkillLibrary):
         # Assert
         self.assertEqual(path.read_text(encoding="utf-8"), "Keep this edit")
 
-    def test_invalid_boundaries_cannot_publish_partial_skills(self) -> None:
+    def test_invalid_headers_and_broken_links_cannot_publish_partial_skills(self) -> None:
         # Arrange
         header = {"name": "Review", "count": 2}
         start = {"section": header, "instruction": "Read"}
@@ -228,10 +274,8 @@ class SectionBoardTests(SkillLibrary):
         self._reject(sut, [start], "extend past")
         self._reject(sut, [start, start, end], "overlap")
         self._reject(sut, [start, end, start, end], "different name")
-        self._reject(sut, [{"instruction": "Begin", "next_step": "middle"}, start, end], "first step")
-        self._reject(sut, [dict(start, next_step="END"), end], "last step")
-        self._reject(sut, ["Begin", start, dict(end, loop_from=1, passes=2)], "same board")
-        self._reject(sut, [start, end, {"instruction": "Finish", "passes": 2, "loop_from": 2}], "same board")
+        self._reject(sut, [dict(start, next_step="missing"), end], "Unknown step ID")
+        self._reject(sut, [dict(start, id="middle"), end], "Duplicate step ID")
 
         # Assert
         self.assertFalse(sut.file.exists())
