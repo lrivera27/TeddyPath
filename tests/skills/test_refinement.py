@@ -1,3 +1,7 @@
+import tomllib
+
+from teddypath.library import Library
+
 from .fixture import COUNT, POSITIVE, SkillRun, StandaloneSkill
 
 
@@ -55,10 +59,14 @@ class RefinementTests(StandaloneSkill):
         sut = self.library
 
         # Act
-        imported = sut.change("sync", saved)
-        sut.change("save", imported)
+        sut.change("sync", saved)
 
         # Assert
+        steps_after: list[dict[str, str]] = tomllib.loads((self.root / "skill.toml").read_text(encoding="utf-8"))["steps"]
+        self.assertEqual(steps_after[0]["source"], COUNT)
+        self.assertEqual(steps_after[0]["verify"], "scripts/01-read/check-1.py")
+        self.assertEqual(steps_after[1]["execute"], "scripts/02-print/step-2.py")
+        self.assertNotIn("brief", steps_after[1])
         self.assertIn("[Read](scripts/01-read/REFINE.md)", entry)
         self.assertIn("[Print](scripts/02-print/REFINE.md)", entry)
         self.assertNotIn("step-1.py", entry)
@@ -127,6 +135,12 @@ class RefinementTests(StandaloneSkill):
 
         # Assert
         self.assertFalse(imported["pending"])
+        reopened = Library(self.profile).change("inspect", imported)
+        planned = sut.change("files", reopened)
+        self.assertEqual(planned["contents"], {
+            file.relative_to(self.root).as_posix(): file.read_bytes().decode("utf-8")
+            for file in self.root.rglob("*") if file.is_file()
+        })
 
     def test_resaving_preserves_the_imported_source_and_retires_the_brief(self) -> None:
         # Arrange

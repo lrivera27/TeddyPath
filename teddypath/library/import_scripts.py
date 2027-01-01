@@ -36,7 +36,7 @@ class ImportScriptsUseCase:
         skill = request.skill.copy()
         skill["alternates"] = self._retain_briefs(request.skill)
         skill.update(steps=completed.steps, revision=str(uuid4()))
-        skill["installed"] = {**installed, "steps": completed.steps, "manifest": completed.manifest}
+        skill["installed"] = {**installed, "manifest": completed.manifest}
         return Success(skill)
 
     def _retain_briefs(self, skill: Skill) -> list[AlternateText]:

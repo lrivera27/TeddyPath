@@ -915,7 +915,7 @@ onClick('sync', () => perform(async () => {
     saveStatus()
   }
   openSkill(imported, index)
-  notify('Imported the finished scripts. Review the Python code before running it.')
+  notify('Imported the finished scripts and updated skill.toml. Review the code before running it.')
 }))
 
 function setTypeView() {
@@ -1197,7 +1197,7 @@ async function save(action, label = '') {
     if (action === 'preview') return openSkill(await send('start', identity()))
     if (action !== 'draft' && data.steps.some(s => s.brief))
       return notify('Ask your agent to implement the scripts in ' + result.destination + '/REFINE.md')
-    notify(action === 'draft' ? 'Draft saved locally.' :
+    notify(action === 'draft' ? 'Draft saved locally. Choose Save skill to write skill.toml.' :
       (action === 'export' ? 'Copy exported to ' : 'Skill saved to ') + result.destination)
   } catch (error) {
     if (action === 'save') id('save-state').textContent = 'Save blocked'

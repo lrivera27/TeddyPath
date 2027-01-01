@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from ..contracts import Failure, Result
 from ..skills.plan_skill.plan_skill_use_case import PlanSkillUseCase
 from .commit_change.commit_change_use_case import CommitChangeRequest, CommitChangeUseCase, CommittedChange
+from .commit_change.publication import Publication
 from .import_scripts import ImportScriptsRequest, ImportScriptsUseCase
 from .shared.history import Checkpoint
 from .shared.records import LibrarySnapshot
@@ -34,7 +35,8 @@ class ImportScriptsOrchestrator:
         if isinstance(plan, Failure):
             return plan
 
-        change = CommitChangeRequest(request.library, imported.value, request.checkpoint)
+        publication = Publication(request.scripts.folder.parent, plan.value)
+        change = CommitChangeRequest(request.library, imported.value, request.checkpoint, publication)
 
-        # Save the draft without rewriting the agent's files
+        # Commit the imported sources and their TOML together against the verified handoff.
         return self.commit_change.Execute(change)

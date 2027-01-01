@@ -33,6 +33,7 @@ MAX_TEST_NAME: Final = 80
 TEST_TIMEOUT_SECONDS: Final = 30
 CANCEL_POLL_SECONDS: Final = 0.2
 MAX_TIMEOUT_SECONDS: Final = 86_400
+MAX_COMMAND_UNITS: Final = 8191  # Conservative Windows limit, including quoting and all arguments.
 IDENTIFIER: Final = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,47}")
 # Begin section folders
 SECTION_SCRIPT: Final = re.compile(r"scripts/[0-9]{2}(?:-[a-z0-9]+)*/(?:step|check)-[1-9][0-9]?\.py")
@@ -628,6 +629,42 @@ def _script_environment(script: Script, state: Path) -> dict[str, str]:
     return dict(env, PATH="", TEDDYPATH_STATE_DIR=str(state), TEDDYPATH_TEST="1")
 
 
+_VALUE_LAUNCHER: Final = b"""from pathlib import Path
+import json
+import runpy
+import sys
+
+file: Path = Path(__file__).with_name("values.json")
+values: list[str] = json.loads(file.read_bytes())
+file.unlink()
+sys.argv.pop(0)
+sys.argv.extend(values)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def _fits_command(command: list[str]) -> bool:
+    if sum(map(len, command)) > MAX_COMMAND_UNITS:
+        return False
+    quoted = subprocess.list2cmdline(command)
+    return "\x00" not in quoted and len(quoted.encode("utf-16-le")) <= MAX_COMMAND_UNITS * 2
+
+
+def _launch(script: Script, state: Path, *paths: Path) -> Result[bytes]:
+    python = [sys.executable, "-I", "-S", "-B", "-X", "utf8"]
+    targets = [str(path) for path in paths]
+    command = [*python, *targets, *script.arguments]
+    if _fits_command(command):
+        return _capture(script, state, command)
+
+    # Restore argv inside the same child process. Leave verifier stdin and cancellation intact.
+    with tempfile.TemporaryDirectory() as temp:
+        launcher = Path(temp).resolve() / "launch.py"
+        launcher.write_bytes(_VALUE_LAUNCHER)
+        launcher.with_name("values.json").write_text(json.dumps(script.arguments, ensure_ascii=False), encoding="utf-8")
+        return _capture(script, state, [*python, str(launcher), *targets])
+
+
 def _capture(script: Script, state: Path, command: list[str]) -> Result[bytes]:
     # A descendant holding inherited pipe handles must not delay timeout or cancellation.
     with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -666,11 +703,10 @@ def _run_script(script: Script) -> Result[bytes]:
         if script.testing is not None:
             return _run_test_file(script, state)
         launcher = ROOT / "scripts" / "launch.py"
-        prefix = [str(launcher)] if script.shared else []
+        prefix = [launcher] if script.shared else []
         if script.shared and (not launcher.is_file() or launcher.resolve() != launcher):
             return Failure("Missing or invalid shared module launcher.")
-        command = [sys.executable, "-I", "-S", "-B", "-X", "utf8", *prefix, str(script.path), *script.arguments]
-        return _capture(script, state, command)
+        return _launch(script, state, *prefix, script.path)
     except (OSError, ValueError) as error:
         return Failure(f"{script.path.name}: {error}")
 
@@ -1270,8 +1306,7 @@ def _run_test_file(script: Script, state: Path) -> Result[bytes]:
     launcher = script.directory.parent / "offline.py"
     if not launcher.is_file() or launcher.resolve() != launcher:
         return Failure("Missing offline test launcher.")
-    command = [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(launcher), str(script.path), *script.arguments]
-    return _capture(script, state, command)
+    return _launch(script, state, launcher, script.path)
 
 
 def _shared_sources(bundle: Path | dict[str, bytes]) -> dict[str, bytes]:
@@ -1668,6 +1703,7 @@ class Arguments(argparse.Namespace):
     directory: Path | None
     clear: bool
     values: list[str]
+    value_file: list[str] | None
     template: bool
     case: Path | None
     allow_real: bool
@@ -1733,10 +1769,12 @@ class RunSkillCommand:
         mock.add_argument("case", type=Path, nargs="?", metavar="FILE", help="Mock JSON file to create or replay.")
         start = commands.add_parser("start")
         start.add_argument("--directory", type=Path)
-        start.add_argument("values", nargs="*")
         follow = commands.add_parser("next")
         follow.add_argument("directory", type=Path)
-        follow.add_argument("values", nargs="*")
+        for command in (start, follow):
+            command.add_argument("values", nargs="*")
+            command.add_argument("--value-file", action="append", metavar="NAME=PATH",
+                                 help="Read a long or multiline value from a UTF-8 file. Repeat for multiple values.")
         return parser.parse_args(argv, namespace=Arguments())
 
     def _dispatch(self, args: Arguments) -> Result[str | bytes | TestReport]:
@@ -1762,9 +1800,16 @@ class RunSkillCommand:
         try:
             if args.action == "mock":
                 return self._mock(plan.value, args)
+            args.values.extend(self._file_value(pair) for pair in args.value_file or [])
             return self._run_locked(plan.value, args)
         except (OSError, ValueError) as error:
             return Failure(str(error))
+
+    def _file_value(self, pair: str) -> str:
+        name, separator, path = pair.partition("=")
+        if not separator or not name or not path:
+            raise ValueError("Use --value-file NAME=PATH.")
+        return name + "=" + Path(path).read_bytes().decode("utf-8")
 
     def _mock(self, plan: Plan, args: Arguments) -> Result[str | TestReport]:
         if args.template and (args.allow_real or args.test is not None):

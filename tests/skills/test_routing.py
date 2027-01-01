@@ -349,6 +349,32 @@ print("done")
         self._progress(0)
         self.assertEqual(self._stdout(sut.next()), "done\n")
 
+    def test_cancel_during_a_long_handoff_keeps_the_result_for_retry(self) -> None:
+        # Arrange
+        sut = self._copy({"name": "Long retry", "steps": [
+            {"script": "print('x' * 150000)", "output": "text"},
+            {"inputs": ["text"], "script": """import os
+import sys
+import time
+from pathlib import Path
+marker: Path = Path(os.environ["TEDDYPATH_STATE_DIR"]) / "started"
+if not marker.exists():
+    marker.touch()
+    time.sleep(20)
+print(len(sys.argv[1]))
+"""},
+        ]})
+        process = self._begin(sut)
+
+        # Act
+        error = self._cancel(sut, process)
+
+        # Assert
+        self.assertIn(b"cancelled", error)
+        self.assertNotIn(b"x" * 100, error)
+        self.assertEqual(len(self._progress(1)["text"]), 150000)
+        self.assertEqual(self._stdout(sut.next()), "150000\n")
+
     def _cancel(self, sut: SkillRun, process: subprocess.Popen[bytes]) -> bytes:
         self._stdout(sut.command("cancel", str(self.run_dir)))
         _, error = process.communicate(timeout=5)
