@@ -34,7 +34,7 @@ def parse_arguments(argv: list[str], prog: str) -> Arguments:
         steps = command.add_mutually_exclusive_group(required=True)
         steps.add_argument("--step", action="append", help="Model instruction. Repeat for multiple steps.")
         steps.add_argument("--script", type=Path, help="Bundle a Python file to run automatically.")
-        steps.add_argument("--steps-file", type=Path, help="UTF-8 JSON array of editor steps.")
+        steps.add_argument("--steps-file", type=Path, help="UTF-8 JSON array of steps, or skill.toml with create.")
         command.add_argument("--verify", type=Path, help="Python check that must pass before advancing.")
         command.add_argument("--input", action="append", help="Input name, in argument order. Repeat as needed.")
         command.add_argument("--output", help="Save the result under this name for later steps.")

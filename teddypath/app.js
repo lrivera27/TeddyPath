@@ -324,6 +324,20 @@ onClick('back', home)
 onClick('brand', home)
 onClick('first', newSkill)
 onClick('new', newSkill)
+onClick('rebuild', () => {
+  id('plan-file').value = ''
+  id('plan-file').click()
+})
+id('plan-file').onchange = event => perform(async () => {
+  const file = event.target.files[0]
+  if (!file) return
+  if (file.size > 4 * 1024 * 1024) throw Error('Choose a skill.toml up to 4 MiB.')
+  const toml = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer())
+  const draft = await api('/rebuild', {toml})
+  openSkill({...draft, project, mode:'edit'})
+  markChanged()
+  notify('Opened a new board from skill.toml. Choose a new name if the original is in this folder.')
+})
 onClick('choose', () => perform(async () => switchFolder(await chooseFolder())))
 id('change-folder').onclick = id('choose').onclick
 onClick('enter-path', () => perform(async () => switchFolder(await pathDialog('Choose folder', 'Choose the parent folder for your skills.'))))

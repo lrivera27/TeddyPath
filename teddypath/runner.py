@@ -189,8 +189,11 @@ class ReadPlanUseCase:
         structural = [{k: v for k, v in item.items() if k not in ("name", "instruction", "brief")}
                       for item in steps if isinstance(item, dict)]
         # Begin section folders
+        # Authoring metadata is independent of the running plan and its checkpoints.
+        data = {key: value for key, value in data.items() if key != "board"}
         # Moving a generated file to a section leaves the corresponding flat checkpoint valid.
         for number, step in enumerate(structural, 1):
+            step.pop("section", None)
             for key, prefix in (("execute", "step"), ("verify", "check")):
                 path = step.get(key)
                 filename = f"{prefix}-{number}.py"

@@ -62,7 +62,7 @@ class PlanSkillUseCase:
             guide += guides.index
             bundle.update(guides.files)
 
-        bundle.update(workflow_files(slug, steps, workflow))
+        bundle.update(workflow_files(slug, skill, steps, workflow))
         if not skill["model_invocable"]:
             bundle["agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 

@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from teddypath.library import Library
 from teddypath.runner import SuiteReport
+from tests.skills.fixture import label_steps
 
 
 class AuthorTests(unittest.TestCase):
@@ -103,6 +104,23 @@ class AuthorTests(unittest.TestCase):
         self.assertEqual(skill["layout"][0]["outgoing"], "top")
         self.assertEqual(len(skill["history"]), 2)
         self.assertIn("Read notes", str(self.sut("list")))
+
+    def test_create_rebuilds_both_sections_and_their_original_scripts_from_toml(self) -> None:
+        # Arrange
+        self.sut("configure", str(self.folder))
+        board = Library(self.profile)
+        board.change("create", {"name": "Labels", "steps": label_steps(True)})
+        source = self.folder / "labels/skill.toml"
+        sut = self.sut
+
+        # Act
+        created = sut("create", "Copy", "--steps-file", str(source))
+
+        # Assert
+        opened = Library(self.profile).change("inspect", created)
+        self.assertEqual(opened["steps"], label_steps(True))
+        self.assertTrue((self.folder / "copy/scripts/02-format/step-2.py").is_file())
+        self.assertTrue((self.folder / "copy/scripts/03-quality/check-3.py").is_file())
 
     def test_append_positions_new_cards_after_the_section_on_the_main_board(self) -> None:
         # Arrange

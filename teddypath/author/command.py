@@ -10,6 +10,7 @@ from ..library.browse import BrowseLibraryUseCase, BrowseRequest
 from ..library.configure_folder import ConfigureFolderRequest, ConfigureFolderUseCase
 from ..library.factory import create_save_skill_orchestrator
 from ..library.load_library import LoadLibraryUseCase
+from ..library.rebuild import rebuild_board
 from ..library.save_skill_orchestrator import SaveSkillOrchestrator, SaveSkillRequest
 from ..library.shared.location import LibraryFiles, Location, location, saved_location
 from ..library.shared.records import LibrarySnapshot, Skill
@@ -90,6 +91,9 @@ class AuthorCommand:
         return Success({"root": str(configured.value)})
 
     def _save(self, library: LibrarySnapshot, folder: Location, args: Arguments) -> Result[dict[str, object]]:
+        if args.steps_file is not None and args.steps_file.suffix.lower() == ".toml":
+            return self._rebuild(library, folder, args, args.steps_file)
+
         additions = self._additions(args)
         if isinstance(additions, Failure):
             return additions
@@ -112,6 +116,17 @@ class AuthorCommand:
 
         data.update(steps=change.value.steps, layout=change.value.layout)
         return self._save_board(library, folder, change.value.current, data)
+
+    def _rebuild(self, library: LibrarySnapshot, folder: Location, args: Arguments, file: Path) -> Result[dict[str, object]]:
+        if args.command != "create" or args.verify is not None or args.input is not None or args.output is not None:
+            return Failure("Use create with --steps-file skill.toml to rebuild a complete board.")
+        board = rebuild_board(file.read_text(encoding="utf-8-sig"))
+        board["name"] = args.name
+        if args.description:
+            board["description"] = args.description
+        if args.model_invocable is not None:
+            board["model_invocable"] = args.model_invocable
+        return self._save_board(library, folder, None, {**board, "preview": args.draft})
 
     def _additions(self, args: Arguments) -> Result[list[object]]:
         customized = args.verify is not None or args.input is not None or args.output is not None

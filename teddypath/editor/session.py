@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..library import Library
+from ..library.rebuild import rebuild_board
 from ..library.suites import SaveSuiteUseCase
 from ..library.view import summary
 from ..runner import ReadPlanUseCase, RunMockUseCase
@@ -58,6 +59,8 @@ class Editor:
             return {"path": choose_folder(data.get("export") is True)}
         if path == "/plan":
             return self._plan(data)
+        if path == "/rebuild":
+            return rebuild_board(data.get("toml"))
         if path.startswith("/mock/"):
             return self._offline.request(path, data)
         if path.startswith("/skill/"):

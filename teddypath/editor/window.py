@@ -88,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length < 0 or length > MAX_TEST_BODY_BYTES:
             raise ValueError("Request too large.")
-        if length > MAX_BODY_BYTES and path not in ("/mock/load", "/mock/store", "/mock/run"):
+        if length > MAX_BODY_BYTES and path not in ("/mock/load", "/mock/store", "/mock/run", "/rebuild"):
             raise ValueError("Keep the request below 1 MiB.")
         if not length:
             return dict(parse_qsl(query, keep_blank_values=True))

@@ -59,6 +59,8 @@
   <section class="shelf">
     <div class="row shelf-heading"><h1>My skills <span id="skill-count"></span></h1>
       <div id="skill-search" data-icon="search"><input type="search" id="find-skill" placeholder="Search skills" aria-label="Search skills"></div>
+      <input type="file" id="plan-file" accept=".toml" hidden>
+      <button class="secondary" id="rebuild" data-icon="import" title="Rebuild a new board from a saved skill.toml">Open skill.toml</button>
       <button class="primary" id="new" data-icon="plus">New skill</button>
     </div>
     <div id="library-items"></div>

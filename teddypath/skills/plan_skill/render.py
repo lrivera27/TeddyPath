@@ -47,6 +47,9 @@ runpy.run_path(str(script), run_name="__main__")
 
 
 def _options(step: Fields, lines: list[str], bundle: dict[str, bytes], sectioned: bool) -> None:
+    if "section" in step:
+        # A header belongs to the first real step, just as in the editable board.
+        lines.extend(f"section.{key} = {quote(value)}" for key, value in step["section"].items())
     if "id" in step:
         lines.append("id = " + quote(step["id"]))
     if "next_step" in step:
@@ -62,9 +65,29 @@ def _options(step: Fields, lines: list[str], bundle: dict[str, bytes], sectioned
         bundle[f"scripts/shared/{name}.py"] = source.encode("utf-8")
 
 
-def workflow_files(slug: str, steps: list[Fields], workflow: Workflow) -> dict[str, bytes]:
+def _board(skill: Definition, steps: list[Fields]) -> list[str]:
+    # Export only the visible board. History, inactive text and tests stay in the profile.
+    lines = ["", "[board]", "name = " + quote(skill["name"]), "description = " + quote(skill["description"]),
+             "model_invocable = " + quote(skill["model_invocable"])]
+    tasks = [i for i, step in enumerate(steps, 1) if "python" in step]
+    if tasks:
+        lines.append("python_tasks = " + quote(tasks))
+    layout = skill.get("layout")
+    if not isinstance(layout, list):
+        return lines
+    lines.extend(["snap = " + quote(skill.get("snap", False)), "lines = " + quote(skill.get("lines", "curved"))])
+    for point in layout:
+        lines.append("[[board.layout]]")
+        lines.extend(f"{key} = {quote(value)}" for key, value in point.items() if key != "section")
+        lines.extend(f"section.{key} = {quote(value)}" for key, value in point.get("section", {}).items())
+    return lines
+
+
+def workflow_files(slug: str, skill: Definition, steps: list[Fields], workflow: Workflow) -> dict[str, bytes]:
     bundle: dict[str, bytes] = {}
     lines = ["name = " + quote(slug), "inputs = " + quote(workflow.inputs)]
+    if workflow.sections:
+        lines.extend(_board(skill, steps))
     for number, step in enumerate(steps, 1):
         folder = script_folder(workflow.sections, number - 1)
         script = f"{folder}/step-{number}.py"
