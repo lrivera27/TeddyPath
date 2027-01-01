@@ -1,0 +1,30 @@
+# Offline fixtures. Branches and revisions are fictional, and no Git commands run.
+[builds.841]
+state = "passed"
+platform = "Windows"
+purpose = "Package the desktop installer"
+branch = "main"
+revision = "a71b420"
+change = "Sign the installer after packaging"
+jobs = { compile = "passed", package = "passed", smoke = "passed" }
+logs = { compile = "Build succeeded.", package = "Wrote dist/setup.exe", smoke = "Launched dist/setup.exe. Health check passed." }
+
+[builds.842]
+state = "failed"
+platform = "Windows"
+purpose = "Make installer filenames include the application version"
+branch = "feature/version-installer"
+revision = "d19ef83"
+change = "Rename the installer to setup-2.4.exe"
+jobs = { compile = "passed", package = "passed", smoke = "failed" }
+logs = { compile = "Build succeeded.", package = "Wrote dist/setup-2.4.exe", smoke = "Could not open dist/setup.exe. File not found. Launch skipped." }
+
+[builds.843]
+state = "running"
+platform = "Linux"
+purpose = "Check the release archive on Linux"
+branch = "release/2.4"
+revision = "ce580a1"
+change = "Include the command line launcher in the release archive"
+jobs = { compile = "passed", package = "running", smoke = "queued" }
+logs = { compile = "Build succeeded.", package = "Bundling 37 of 52 files.", smoke = "Waiting for package." }

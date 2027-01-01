@@ -4,6 +4,12 @@ Create standalone skills in a local desktop window. TeddyPath uses only
 Python 3.11+ with its standard Tk folder dialog and a browser already on
 the computer. The editor, build, tests and demo work offline.
 
+**[Try the build triage example with another model](examples/build-triage/README.md).**
+The guide includes a prompt you can paste into a coding agent. Six cards
+route three fictional builds to different tools, carry evidence between
+steps and save a handoff only on request. The example runs in a fresh
+workspace without changing your installed skills.
+
 ## Open the app
 
 On Windows, double-click **TeddyPath.pyzw**. If Windows asks which app
@@ -174,6 +180,10 @@ check and advances the run. A card with tools and no output or check can
 advance with just `next`, even if another instruction follows. If that
 instruction takes no named inputs, you can optionally pass it a note
 with `next "RUN_DIR" "@result=..."`.
+
+For long or multiline values on `start`, `tool` or `next`, replace a
+`name=value` argument with `--value-file "name=path"`. The runner reads
+the exact UTF-8 contents and passes one argument to the script.
 
 Tools use the card's timeout, shared modules and per-run
 `TEDDYPATH_STATE_DIR`. They can change files like any trusted Python
